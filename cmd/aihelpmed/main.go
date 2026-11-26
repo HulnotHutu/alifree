@@ -48,6 +48,7 @@ func main() {
 		"call_timeout", cfg.CallTimeout.String())
 
 	d := aihelpme.NewDaemon(cfg)
+	d.HookModelActivated(cfg.Model) // 启动即对配置模型触发用完即停 hook
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

@@ -21,6 +21,7 @@ import (
 type job struct {
 	ID       string
 	Question string
+	Stream   bool // 该任务是否以流式调用 API 并推送增量
 }
 
 // Result is the outcome of one question. It lives in daemon memory only and
@@ -37,6 +38,8 @@ type Result struct {
 type Daemon struct {
 	cfg     *Config
 	model   string // 当前生效的模型，PUT /model 可切换
+	prompt  string // 当前生效的 system prompt，PUT /prompt 可切换
+	fthook  *freetierHook
 	mu      sync.Mutex
 	queue   []*job
 	results []*Result
@@ -46,11 +49,19 @@ type Daemon struct {
 }
 
 // NewDaemon returns an empty daemon that calls the API with cfg; the
-// effective model starts at cfg.Model and can be switched via PUT /model.
+// effective model starts at cfg.Model and the effective system prompt at
+// cfg.SystemPrompt, both switchable at runtime via PUT /model and
+// PUT /prompt.
 func NewDaemon(cfg *Config) *Daemon {
+	var fth *freetierHook
+	if cfg.AutoFreeTier {
+		fth = newFreeTierHook(cfg)
+	}
 	return &Daemon{
 		cfg:     cfg,
 		model:   cfg.Model,
+		prompt:  cfg.SystemPrompt,
+		fthook:  fth,
 		notify:  map[string]chan *Result{},
 		streams: map[string]chan string{},
 	}
@@ -63,26 +74,55 @@ func (d *Daemon) currentModel() string {
 	return d.model
 }
 
-// setModel switches the model used for subsequent jobs.
+// setModel switches the model used for subsequent jobs; the newly activated
+// model automatically gets 用完即停 turned on (freetier hook).
 func (d *Daemon) setModel(m string) {
 	d.mu.Lock()
 	d.model = m
 	d.mu.Unlock()
+	d.HookModelActivated(m)
 }
 
-// Put appends a question to the queue and returns its job id. A worker
-// goroutine starts on the spot if the daemon is idle; otherwise the
-// question waits for the running one. Waiters can await the outcome through
-// Wait; in stream mode the deltas flow through the per-job channel exposed
-// by the /stream endpoint.
-func (d *Daemon) Put(question string) string {
-	j := &job{ID: newID(), Question: question}
+// HookModelActivated fires the 用完即停 hook asynchronously whenever a model
+// becomes the current one — startup, PUT /model and auto failover all land
+// here. It never blocks the caller.
+func (d *Daemon) HookModelActivated(model string) {
+	if d.fthook == nil {
+		return
+	}
+	go d.fthook.activate(model)
+}
+
+// currentPrompt returns the system prompt used for the next job.
+func (d *Daemon) currentPrompt() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.prompt
+}
+
+// setPrompt replaces the system prompt used for subsequent jobs; an empty
+// string clears it, and no system message is sent.
+func (d *Daemon) setPrompt(p string) {
+	d.mu.Lock()
+	d.prompt = p
+	d.mu.Unlock()
+}
+
+// Put appends a question to the queue and returns its job id and whether
+// the job will stream. stream==nil defers to the daemon default
+// (config.yaml stream); true/false overrides per job. A worker goroutine
+// starts on the spot if the daemon is idle. Waiters can await the outcome
+// through Wait; stream-mode deltas flow through the per-job channel
+// exposed by the /stream endpoint.
+func (d *Daemon) Put(question string, stream *bool) (string, bool) {
+	j := &job{ID: newID(), Question: question, Stream: d.cfg.Stream}
+	if stream != nil {
+		j.Stream = *stream
+	}
 	ch := make(chan *Result, 1) // buffered: the worker never blocks on send
 	d.mu.Lock()
 	d.notify[j.ID] = ch
-	if d.cfg.Stream {
-		d.streams[j.ID] = make(chan string, 256)
-	}
+	d.streams[j.ID] = make(chan string, 256) // 所有任务都注册：完成时关闭以触发 done
 	d.queue = append(d.queue, j)
 	idle := !d.working
 	d.working = true
@@ -90,7 +130,7 @@ func (d *Daemon) Put(question string) string {
 	if idle {
 		go d.work()
 	}
-	return j.ID
+	return j.ID, j.Stream
 }
 
 // Wait blocks until the job's result is available or the timeout elapses. A
@@ -144,40 +184,33 @@ func (d *Daemon) work() {
 		d.mu.Unlock()
 
 		model := d.currentModel()
-		slog.Info("job started", "job_id", j.ID, "model", model, "question_chars", utf8.RuneCountInString(j.Question))
+		prompt := d.currentPrompt()
+		slog.Info("job started", "job_id", j.ID, "model", model, "prompt_chars", utf8.RuneCountInString(prompt), "question_chars", utf8.RuneCountInString(j.Question))
 		start := time.Now()
 		res := &Result{ID: j.ID}
-		var answer string
-		var err error
-		if d.cfg.Stream {
+		var streamCh chan string
+		if j.Stream {
 			d.mu.Lock()
-			streamCh := d.streams[j.ID] // 一次性取出，闭包内不再碰 map（避免数据竞态）
+			streamCh = d.streams[j.ID] // 一次性取出，闭包内不再碰 map（避免数据竞态）
 			d.mu.Unlock()
-			msgs := []message{{Role: "user", Content: j.Question}}
-			if d.cfg.SystemPrompt != "" {
-				msgs = append([]message{{Role: "system", Content: d.cfg.SystemPrompt}}, msgs...)
-			}
-			answer, err = chatCompletionStream(context.Background(), d.cfg, model, msgs, func(delta string) {
-				select {
-				case streamCh <- delta: // 慢客户端或已断开：丢块不阻塞 worker
-				default:
-				}
-			})
-		} else {
-			answer, err = ChatCompletion(context.Background(), d.cfg, model, j.Question)
 		}
-		if err != nil {
-			res.Err = err.Error()
+		msgs := []message{{Role: "user", Content: j.Question}}
+		if prompt != "" {
+			msgs = append([]message{{Role: "system", Content: prompt}}, msgs...)
+		}
+		answer, used, ferr := d.callWithFailover(context.Background(), streamCh, j.Stream, msgs)
+		if ferr != nil {
+			res.Err = ferr.Error()
 			slog.Error("job failed",
 				"job_id", j.ID,
-				"model", model,
+				"model", used,
 				"duration_ms", time.Since(start).Milliseconds(),
-				"err", err)
+				"err", ferr)
 		} else {
 			res.Answer = answer
 			slog.Info("job finished",
 				"job_id", j.ID,
-				"model", model,
+				"model", used,
 				"duration_ms", time.Since(start).Milliseconds(),
 				"answer_chars", utf8.RuneCountInString(answer))
 		}
@@ -242,6 +275,9 @@ func (d *Daemon) Serve(ln net.Listener) error {
 	mux.HandleFunc("GET /list", d.handleList)
 	mux.HandleFunc("GET /model", d.handleGetModel)
 	mux.HandleFunc("PUT /model", d.handlePutModel)
+	mux.HandleFunc("GET /prompt", d.handleGetPrompt)
+	mux.HandleFunc("PUT /prompt", d.handlePutPrompt)
+	mux.HandleFunc("GET /info", d.handleInfo)
 	return (&http.Server{Handler: d.logRequests(mux)}).Serve(ln)
 }
 
@@ -291,6 +327,7 @@ func (s *statusRecorder) Flush() {
 func (d *Daemon) handlePut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Question string `json:"question"`
+		Stream   *bool  `json:"stream"` // 可选：逐任务覆盖 daemon 的 stream 默认值
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		slog.Warn("invalid put request", "reason", "bad json body", "err", err)
@@ -302,10 +339,8 @@ func (d *Daemon) handlePut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `question empty, body should be {"question":"..."}`, http.StatusBadRequest)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":     d.Put(req.Question),
-		"stream": d.cfg.Stream,
-	})
+	id, stream := d.Put(req.Question, req.Stream)
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "stream": stream})
 }
 
 func (d *Daemon) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -410,15 +445,9 @@ func (d *Daemon) handlePutModel(w http.ResponseWriter, r *http.Request) {
 // handleStream backs GET /stream?id=...: forward the job's answer deltas as
 // server-sent events while the worker generates them, then a final event
 // carrying the complete answer. Disconnecting only stops watching: the
-// worker keeps going and the answer lands in the fetch queue. Only
-// available when stream mode is on.
+// worker keeps going and the answer lands in the fetch queue. Jobs
+// submitted without streaming deliver the full answer as one done event.
 func (d *Daemon) handleStream(w http.ResponseWriter, r *http.Request) {
-	if !d.cfg.Stream {
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error": "stream 模式未开启（config.yaml: stream: true，改后重启）",
-		})
-		return
-	}
 	id := r.URL.Query().Get("id")
 	if id == "" {
 		http.Error(w, "missing id", http.StatusBadRequest)
@@ -462,6 +491,136 @@ func (d *Daemon) handleStream(w http.ResponseWriter, r *http.Request) {
 			emit(map[string]any{"t": delta})
 		}
 	}
+}
+
+// handleGetPrompt backs GET /prompt: the system prompt used for subsequent
+// jobs. curl-only, like /list.
+func (d *Daemon) handleGetPrompt(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"prompt": d.currentPrompt()})
+}
+
+// handlePutPrompt backs PUT /prompt: replace the system prompt used for
+// subsequent jobs. An empty string clears it — no system message is sent.
+// In-memory like PUT /model: a daemon restart falls back to config.yaml.
+// The response mirrors GET.
+func (d *Daemon) handlePutPrompt(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Prompt *string `json:"prompt"` // 指针区分「没给字段」和「显式清空」
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Prompt == nil {
+		slog.Warn("invalid put prompt request", "reason", "bad json body or missing prompt field")
+		http.Error(w, `body should be {"prompt":"..."}`, http.StatusBadRequest)
+		return
+	}
+	d.setPrompt(*req.Prompt)
+	slog.Info("prompt updated", "prompt_chars", utf8.RuneCountInString(*req.Prompt))
+	writeJSON(w, http.StatusOK, map[string]string{"prompt": d.currentPrompt()})
+}
+
+// handleInfo backs GET /info: the daemon's current effective configuration,
+// grouped in two levels — "model" is everything about calling the model
+// (reflecting runtime switches from PUT /model and PUT /prompt), "system"
+// is the daemon process and its runtime environment. curl-only, like /list.
+func (d *Daemon) handleInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"model": map[string]any{
+			"current":       d.currentModel(),
+			"auto_model":    d.cfg.AutoModel,
+			"auto_freetier": d.cfg.AutoFreeTier,
+			"system_prompt": d.currentPrompt(),
+			"call_timeout":  d.cfg.CallTimeout.String(),
+			"quota_db":      d.cfg.QuotaDB,
+		},
+		"system": map[string]any{
+			"workspace_id": d.cfg.WorkspaceID,
+			"stream":       d.cfg.Stream,
+			"socket":       SocketPath(),
+			"config_file":  ConfigPath(),
+			"pid":          os.Getpid(),
+		},
+	})
+}
+
+// authErr 判断错误是否属于「换模型无济于事」的认证类：Key 无效/无权限。
+// 这类错误换任何候选都会复现，直接终止 failover。
+func authErr(err error) bool {
+	s := err.Error()
+	for _, code := range []string{"InvalidApiKey", "InvalidAccessKeyId", "NoPermission"} {
+		if strings.Contains(s, code) {
+			return true
+		}
+	}
+	return false
+}
+
+// callWithFailover 带资源感知与失败转移地调用模型（daemon 的统一外部调用入口）。
+//
+// 资源感知：可用候选来自 quota 库（剩余 > 0 且未过期，按剩余降序）——当前模型
+// 不在候选里（已耗尽/过期/下线）时直接从最优候选开始，避免一次注定失败的调用。
+// 失败转移：任何模型级错误（额度耗尽、模型不存在、不支持 chat 等）都自动切换
+// 下一个候选重试——快照类型归并不精确，"Text" 里混有不支持 chat 的模型，只有
+// 认证类错误（换模型必复现）与用户取消才终止切换。成功后把 daemon 当前模型
+// 切到实际使用的那个（后续任务延续）。
+// streamCh 非 nil 时（流式任务）增量实时推送；一旦有增量发出就不再重试
+// （终端输出无法回收），返回已收到的部分加错误。
+func (d *Daemon) callWithFailover(ctx context.Context, streamCh chan string, stream bool, msgs []message) (answer, model string, err error) {
+	model = d.currentModel()
+	cands := []string{model}
+	if d.cfg.AutoModel {
+		if avail, aerr := AvailableTextModels(d.cfg.QuotaDB); aerr == nil && len(avail) > 0 {
+			inList := false
+			for _, m := range avail {
+				if m.Model == model {
+					inList = true
+					break
+				}
+			}
+			if !inList {
+				cands = cands[:0] // 资源感知：当前模型已不可用，直接用最优候选
+			}
+			for _, m := range avail {
+				if m.Model != model {
+					cands = append(cands, m.Model)
+				}
+			}
+		}
+	}
+	sent := false
+	var lastErr error
+	for _, cand := range cands {
+		onDelta := func(delta string) {
+			sent = true
+			if streamCh != nil {
+				select {
+				case streamCh <- delta:
+				default:
+				}
+			}
+		}
+		if stream {
+			answer, err = chatCompletionStream(ctx, d.cfg, cand, msgs, onDelta)
+		} else {
+			answer, err = chatCompletion(ctx, d.cfg, cand, msgs)
+		}
+		if err == nil {
+			if cand != model {
+				d.setModel(cand)
+				slog.Info("model failover", "from", model, "to", cand)
+			}
+			return answer, cand, nil
+		}
+		// 认证类错误换候选必复现；用户取消不应继续。二者终止切换。
+		if authErr(err) || ctx.Err() != nil {
+			return answer, cand, err
+		}
+		if stream && sent {
+			return answer, cand, err // 增量已推给终端，无法干净重试
+		}
+		lastErr = err
+		answer = ""
+		slog.Warn("model failed, failover to next candidate", "model", cand, "err", err)
+	}
+	return "", model, lastErr
 }
 
 // Status snapshots the queue: the ids waiting in submission order, whether

@@ -20,6 +20,10 @@ const (
 	// ModelListAPI 匿名可用；FreeTierAPI 需要 Bearer CLI token。
 	ModelListAPI = "zeldaHttp.dashscopeModel./zelda/api/v1/modelCenter/listFoundationModels"
 	FreeTierAPI  = "zeldaEasy.bailian-commerce.freeTrial.queryFreeTierQuota"
+
+	// 用完即停写入动作（批量异步任务模式：返回 taskId，页面轮询其结果）。
+	ActivateFreeTierOnlyAPI   = "zeldaEasy.bailian-commerce.freeTrial.batchActivateFreeTierOnly"
+	DeactivateFreeTierOnlyAPI = "zeldaEasy.bailian-commerce.freeTrial.batchDeactivateFreeTierOnly"
 )
 
 // gatewayEnvelope 剥掉 data.DataV2.data.data 双层信封（对齐 CLI 的 unwrapResponse）。
@@ -115,4 +119,13 @@ func (c *Client) gatewayCall(ctx context.Context, token, api string, payload any
 		return nil, fmt.Errorf("网关返回非 JSON：%.300s", body)
 	}
 	return envelope.unwrap()
+}
+
+// BatchActivateFreeTierOnly 为模型批量开启「用完即停」：免费额度用尽即 403
+// 拒绝，不转入按量付费。返回网关原始响应（含 taskId）；页面通过轮询确认
+// 结果，本方法只提交不轮询——对已开启的模型重复提交无害。
+func (c *Client) BatchActivateFreeTierOnly(ctx context.Context, token string, models []string) (json.RawMessage, error) {
+	return c.gatewayCall(ctx, token, ActivateFreeTierOnlyAPI, map[string]any{
+		"BatchActivateFreeTierOnlyRequest": map[string]any{"models": models},
+	})
 }

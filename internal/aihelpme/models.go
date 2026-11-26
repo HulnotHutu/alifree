@@ -3,6 +3,7 @@ package aihelpme
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/HulnotHutu/dashscope-call/internal/store"
 )
@@ -36,14 +37,19 @@ func AvailableTextModels(dbPath string) ([]ModelInfo, error) {
 	var out []ModelInfo
 	for _, m := range snap.Models {
 		// "Text" 是 bailian 类型归一化后的取值（types.go 的映射表）
-		if m.Type == "Text" && m.Remaining > 0 {
-			out = append(out, ModelInfo{
-				Model:     m.Model,
-				Remaining: m.Remaining,
-				Total:     m.Total,
-				Expires:   m.Expires,
-			})
+		if m.Type != "Text" || m.Remaining <= 0 {
+			continue
 		}
+		// 过期过滤：expires 能解析为日期且早于今天则排除（"-" 等无法解析的保留）
+		if t, err := time.Parse("2006-01-02", m.Expires); err == nil && t.Before(time.Now()) {
+			continue
+		}
+		out = append(out, ModelInfo{
+			Model:     m.Model,
+			Remaining: m.Remaining,
+			Total:     m.Total,
+			Expires:   m.Expires,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Remaining > out[j].Remaining })
 	return out, nil

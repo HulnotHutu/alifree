@@ -19,6 +19,8 @@ type Config struct {
 	CallTimeout  time.Duration
 	QuotaDB      string
 	Stream       bool
+	AutoModel    bool
+	AutoFreeTier bool
 }
 
 // configFile mirrors the yaml layout; CallTimeout stays a string so that
@@ -30,14 +32,18 @@ type configFile struct {
 	CallTimeout  string `yaml:"call_timeout"`
 	QuotaDB      string `yaml:"quota_db"`
 	Stream       bool   `yaml:"stream"`
+	AutoModel    *bool  `yaml:"auto_model"`
+	AutoFreeTier *bool  `yaml:"auto_freetier"`
 }
 
 const configExample = `workspace_id: <百炼 workspace id>
 model: deepseek-v4-flash-0731
 call_timeout: 10m              # 可选，默认 10m
 system_prompt: <回答风格提示词，可留空>
-quota_db: <quota 工具的 sqlite 路径，可选，启用 /model 接口>
-stream: false                  # 可选，true 时提问改为流式输出（重启生效）`
+quota_db: <quota 工具的 sqlite 路径，可选，启用 /model 接口与自动切换>
+stream: false                  # 可选，true 时提问改为流式输出（重启生效）
+auto_model: true               # 可选，额度耗尽自动切换可用模型，默认 true
+auto_freetier: true            # 可选，新模型自动开启用完即停，默认 true`
 
 // ConfigPath returns the config file location: $AIHELPME_CONFIG when set,
 // otherwise $XDG_CONFIG_HOME/aihelpme/config.yaml (usually
@@ -76,6 +82,14 @@ func LoadConfig() (*Config, error) {
 		SystemPrompt: strings.TrimSpace(f.SystemPrompt),
 		QuotaDB:      strings.TrimSpace(f.QuotaDB),
 		Stream:       f.Stream,
+		AutoModel:    true, // 缺省开启智能切换
+		AutoFreeTier: true, // 缺省开启用完即停 hook
+	}
+	if f.AutoModel != nil {
+		cfg.AutoModel = *f.AutoModel
+	}
+	if f.AutoFreeTier != nil {
+		cfg.AutoFreeTier = *f.AutoFreeTier
 	}
 	cfg.CallTimeout = 10 * time.Minute
 	if t := strings.TrimSpace(f.CallTimeout); t != "" {

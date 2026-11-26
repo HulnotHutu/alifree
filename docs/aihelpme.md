@@ -22,10 +22,16 @@ model: deepseek-v4-flash-0731
 call_timeout: 10m              # 可选，默认 10m
 quota_db: /home/hulut/note-space/dashscope-call/data/quota.db   # 可选，quota 工具 SQLite 路径，启用 /model 接口
 stream: false                  # 可选，true 时提问改为流式输出（重启生效）
+auto_model: true               # 可选，额度耗尽自动切换可用模型，默认 true
+auto_freetier: true            # 可选，当前模型自动开启用完即停（依赖 quota AK/SK），默认 true
 system_prompt: <回答风格提示词，可留空>
 ```
 
 缺文件或缺 `workspace_id`/`model` 时 daemon 启动即报错并打印示例；改完配置重启 daemon 生效。
+
+**模型自动切换（`auto_model: true`，默认开启）**：调用失败时按 quota 库的可用 Text 模型（剩余 > 0、未过期，剩余降序）自动切换下一个候选重试，直到成功；成功后当前模型切到实际使用的那个（`PUT /model` 的"首选"语义不变）。资源感知：当前模型已耗尽/过期/不在可用列表时，下一次调用直接从最优候选开始。认证类错误（Key 无效/无权限）不切换——换模型必复现。配合 `quota fetch --save`（cron）刷新额度数据。算法思路与实测效果详见 [strategy.md](strategy.md)。
+
+**用完即停自动开启（`auto_freetier: true`，默认开启）**：每当一个模型成为当前模型（启动、`PUT /model`、自动切换），daemon 自动调控制台网关为它开启「用完即停」——免费额度用尽即 403 拒绝、不转按量付费，与模型自动切换形成闭环：**无论切到哪个模型，账户永远不会产生付费用量**。依赖 quota 工具的 AK/SK（环境变量或 `~/.config/bailian-quota.env`），缺失时警告一次并禁用本 hook；写入接口为批量异步任务（提交返回 taskId，对已开启模型重复提交无害）。
 
 ## 调试与运行时接口
 
