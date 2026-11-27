@@ -61,7 +61,7 @@ curl -N --unix-socket $XDG_RUNTIME_DIR/aihelpme.sock "http://localhost/stream?id
 
 ## 日志
 
-daemon 走 slog，JSON 输出到 stderr，含时间与来源（文件：行号）；级别由 `AIHELPME_LOG_LEVEL` 控制（debug/info/warn/error，默认 info）。字段约定：`job_id`/`model`/`status`/`duration_ms` 标识上下文与结果，`err` 承载异常。请求入口/出口（`request start`/`request done`）、业务节点（`job started`/`job finished`）、外部调用（`api call start`/`done`/`failed`）、错误处理均有对应事件；每次调用成功后另有一条 `conversation` 记录完整对话（system、各轮、回答），多轮提示词测试可在 journald 里回溯。
+daemon 走 slog，JSON 输出到 stderr，含时间与来源（文件：行号）；级别由 `AIHELPME_LOG_LEVEL` 控制（debug/info/warn/error，默认 info）。字段约定：`job_id`/`model`/`status`/`duration_ms` 标识上下文与结果，`err` 承载异常。请求入口/出口（`request start`/`request done`）、业务节点（`job started`/`job finished`）、外部调用（`api call start`/`done`/`failed`）、错误处理均有对应事件；每次调用成功后另有一条 `conversation` 记录完整对话（system、各轮、回答），多轮提示词测试可在 journald 里回溯。完整事件清单、字段契约与设计说明见 [logging.md](logging.md)。
 
 ## systemd 用户服务部署
 
@@ -85,6 +85,9 @@ Description=aihelpmed：aihelpme 的常驻 daemon（内存队列 + unix socket�
 Type=simple
 EnvironmentFile=%h/.config/aihelpme/env
 ExecStart=%h/.local/bin/aihelpmed
+KillSignal=SIGTERM           # daemon 优雅处理 SIGTERM：关闭 socket 后退出
+TimeoutStopSec=10            # stop 最长等待 10s，超时 SIGKILL
+KillMode=control-group       # 默认值，显式声明与 nginx 模板对照
 Restart=on-failure
 RestartSec=3
 
@@ -103,6 +106,7 @@ journalctl --user -u aihelpmed -f         # slog JSON 日志直达 journald
 
 说明：
 
+- **stop 配置**：`KillSignal=SIGTERM`（daemon 优雅处理：关 socket 后退出）+ `TimeoutStopSec=10`（stop 最长等 10s，超时 SIGKILL）+ `KillMode=control-group`（默认值显式声明）。实测 stop 瞬时完成。
 - `AIHELPME_LOG_LEVEL=debug` 等可加进 env 文件调整日志级别。
 - 重新构建后需重新 `install` 到 `~/.local/bin/`，再 `systemctl --user restart aihelpmed`。
-- 服务停止时 cli 会经 PATH 自动拉起 `aihelpmed` 兜底；想让 daemon 未登录也常驻：`loginctl enable-linger $USER`。
+- 服务停止时 cli 会经 PATH 自动拉起 `aihelpmed` 兜底（setsid 脱离终端，不经 systemctl）；想让 daemon 未登录也常驻：`loginctl enable-linger $USER`。

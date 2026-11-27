@@ -4,8 +4,9 @@ Go 实现的工具集：**终端 AI 异步问答（aihelpme）** 与 **百炼免
 
 详细文档：
 
-- [docs/aihelpme.md](docs/aihelpme.md) —— aihelpme 用法、配置、调试接口、流式模式、日志与 systemd 用户服务部署
+- [docs/aihelpme.md](docs/aihelpme.md) —— aihelpme 用法、配置、调试接口、流式模式与 systemd 用户服务部署
 - [docs/strategy.md](docs/strategy.md) —— 模型自动切换（额度耗尽 failover）的算法思路、实现与实测效果
+- [docs/logging.md](docs/logging.md) —— 日志系统设计：事件清单、字段契约、journald 查询
 - [docs/dashscope-api.md](docs/dashscope-api.md) —— DashScope / Model Studio API 的 curl 参考（模型列表、可用性检查、原生 Generation API 等）
 
 ## 目录

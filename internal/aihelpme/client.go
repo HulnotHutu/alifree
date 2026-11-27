@@ -215,7 +215,12 @@ func spawnDaemon() error {
 		return err
 	}
 	_ = cmd.Process.Release()
-	for i := 0; i < 50; i++ { // wait until the socket actually accepts
+	return waitSocket()
+}
+
+// waitSocket 等待 unix socket 真正可连接（最长约 1s）。
+func waitSocket() error {
+	for i := 0; i < 50; i++ {
 		conn, err := net.Dial("unix", SocketPath())
 		if err == nil {
 			conn.Close()
