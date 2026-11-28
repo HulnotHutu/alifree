@@ -4,7 +4,7 @@ Go 实现的工具集：**终端 AI 异步问答（aihelpme）** 与 **百炼免
 
 详细文档：
 
-- [docs/aihelpme.md](docs/aihelpme.md) —— aihelpme 用法、配置、调试接口、流式模式与 systemd 用户服务部署
+- [docs/aihelpme.md](docs/aihelpme.md) —— aihelpme 用法、配置、调试接口、流式模式、systemd 部署与生命周期（SIGTERM → exit 0）
 - [docs/strategy.md](docs/strategy.md) —— 模型自动切换（额度耗尽 failover）的算法思路、实现与实测效果
 - [docs/logging.md](docs/logging.md) —— 日志系统设计：事件清单、字段契约、journald 查询
 - [docs/dashscope-api.md](docs/dashscope-api.md) —— DashScope / Model Studio API 的 curl 参考（模型列表、可用性检查、原生 Generation API 等）
@@ -45,7 +45,7 @@ dashscope-call/
 
 ## 构建与测试
 
-需要 Go 1.24+（模块代理不通时可设 `HTTPS_PROXY=socks5://127.0.0.1:10808`）：
+需要 Go 1.24+（模块代理不通时可设 `HTTPS_PROXY` 指向本地代理）：
 
 ```bash
 make build     # 构建 bin/quota、bin/aihelpme 与 bin/aihelpmed（首次自动 npm install + 前端构建）
@@ -61,16 +61,14 @@ make vet fmt   # 静态检查与格式化
 docker 式的 cli/daemon 结构：`aihelpme` 是薄客户端，`aihelpmed` 是常驻 daemon，队列和结果全部保存在 daemon 内存里，不落盘。
 
 ```bash
-aihelpme "Go 里怎么原子地交换两个 int？"   # 交付方式跟随 config.yaml 的 stream 配置
-aihelpme --stream "总结这份文档"           # 强制流式：逐字打印（覆盖 daemon 配置）
-aihelpme --sync "1+1=?"                    # 强制阻塞至多 5s，短问题当场得到回答
-aihelpme --async "帮我查一下"              # 仅入队立即返回，稍后运行 aihelpme 取回答
-cat big_doc.txt | aihelpme "总结这份文档"  # 管道内容拼在问题后（可与模式参数组合）
+aihelpme "Go 里怎么原子地交换两个 int？"   # 提问：config.yaml stream:true 时逐字输出，否则阻塞至多 5s
+cat big_doc.txt | aihelpme "总结这份文档"  # 管道内容拼在问题后
 aihelpme                                   # get：无输入即取最新回答，未就绪提示稍等
+aihelpme -v                                # 详细模式：错误时附带底层原因（可与任一用法组合）
 aihelpme --help                            # 用法说明
 ```
 
-**详细文档见 [docs/aihelpme.md](docs/aihelpme.md)**：config.yaml 配置、调试接口（`/list`、`/model`、`/prompt`）、流式模式、slog 日志、systemd 用户服务部署。
+**详细文档见 [docs/aihelpme.md](docs/aihelpme.md)**：config.yaml 配置、调试接口（`/list`、`/model`、`/prompt`）、流式模式、slog 日志、systemd 部署与生命周期（SIGTERM → exit 0）。
 
 ## 免费额度 CLI（quota fetch）
 
@@ -180,7 +178,7 @@ chmod 600 ~/.config/bailian-quota.env
 ## 定时抓取（cron）
 
 ```bash
-( crontab -l; echo "15 9 * * * cd $HOME/note-space/dashscope-call && ./bin/quota fetch --save" ) | crontab -
+( crontab -l; echo "15 9 * * * cd /path/to/dashscope-call && ./bin/quota fetch --save" ) | crontab -
 ```
 
 数据落在 `data/quota.db`（含 `-wal` / `-shm` 两个 WAL 伴生文件），每次抓取新增一份快照，历史可用 `quota history` 或直接 SQL 查询：

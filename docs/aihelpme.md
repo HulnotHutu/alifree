@@ -9,7 +9,7 @@ aihelpme                                   # get：无输入即取最新回答�
 aihelpme --help                            # 用法说明
 ```
 
-- `aihelpme`（cli）：**有输入即提问**（位置参数或管道 stdin），经 unix socket 发给 daemon 后**阻塞至多 5s**——短问题当场打印回答（stdout 纯净，可继续管道），超时则提示"仍在处理中"，答案稍后用裸命令取回；**无输入即取回答**。daemon 未运行时 cli 会自动拉起一个。
+- `aihelpme`（cli）：**有输入即提问**（位置参数或管道 stdin），经 unix socket 发给 daemon 后**阻塞至多 5s**——短问题当场打印回答（stdout 纯净，可继续管道），超时则提示"仍在处理中"，答案稍后用裸命令取回；**无输入即取回答**。daemon 未运行时 cli 不自行拉起（避免绕过 systemd 监管），报错并提示启动命令。错误输出默认精简，`-v`（`--verbose`）追加一行"详细："给出底层原因（如原始连接错误）。
 - `aihelpmed`（daemon）：监听 socket，内存里维护问题队列与已完成结果，逐个调用百炼 compatible-mode 接口。等待 AI 的过程完全发生在 daemon 内，不占用任何终端。不落盘、无通知机制；Ctrl-C 退出即状态清空，重复启动会被单实例检查拦下。
 
 ## 配置
@@ -17,10 +17,10 @@ aihelpme --help                            # 用法说明
 调用配置在 `~/.config/aihelpme/config.yaml`（`AIHELPME_CONFIG` 可覆盖），daemon 启动时加载，cli 不读配置：
 
 ```yaml
-workspace_id: llm-p317n4rywd1joyu3
+workspace_id: llm-xxxxxxxx     # 业务空间 ID（百炼控制台右上角可见）
 model: deepseek-v4-flash-0731
 call_timeout: 10m              # 可选，默认 10m
-quota_db: /home/hulut/note-space/dashscope-call/data/quota.db   # 可选，quota 工具 SQLite 路径，启用 /model 接口
+quota_db: /path/to/dashscope-call/data/quota.db   # 可选，quota 工具 SQLite 路径，启用 /model 接口
 stream: false                  # 可选，true 时提问改为流式输出（重启生效）
 auto_model: true               # 可选，额度耗尽自动切换可用模型，默认 true
 auto_freetier: true            # 可选，当前模型自动开启用完即停（依赖 quota AK/SK），默认 true
@@ -28,6 +28,8 @@ system_prompt: <回答风格提示词，可留空>
 ```
 
 缺文件或缺 `workspace_id`/`model` 时 daemon 启动即报错并打印示例；改完配置重启 daemon 生效。
+
+**配置来源与优先级**：默认值 → config.yaml → `AIHELPME_*` 环境变量，按固定顺序叠加（viper 实现）——`AIHELPME_MODEL`、`AIHELPME_STREAM`、`AIHELPME_CALL_TIMEOUT`、`AIHELPME_AUTO_MODEL` 等可与任意配置项同名覆盖文件值（bool/duration 自动转换），部署时不改文件即可临时调整；env 变量由 systemd unit 注入时需 `daemon-reload` + 重启生效。凭证类文件（`~/.config/aihelpme/env`、freetier 的 `~/.config/bailian-quota.env`）同走"环境变量优先、dotenv 文件回退"的统一路径，freetier 的凭证文件路径可用 `BAILIAN_ENV_FILE` 覆盖（与 quota 工具行为一致）。
 
 **模型自动切换（`auto_model: true`，默认开启）**：调用失败时按 quota 库的可用 Text 模型（剩余 > 0、未过期，剩余降序）自动切换下一个候选重试，直到成功；成功后当前模型切到实际使用的那个（`PUT /model` 的"首选"语义不变）。资源感知：当前模型已耗尽/过期/不在可用列表时，下一次调用直接从最优候选开始。认证类错误（Key 无效/无权限）不切换——换模型必复现。配合 `quota fetch --save`（cron）刷新额度数据。算法思路与实测效果详见 [strategy.md](strategy.md)。
 
@@ -80,12 +82,16 @@ chmod 600 ~/.config/aihelpme/env
 ```ini
 [Unit]
 Description=aihelpmed：aihelpme 的常驻 daemon（内存队列 + unix socket）
+# 启动限速：30s 内失败 5 次即停止重启（默认 10s/5 次，在 RestartSec=3 的节奏下永不触发——
+# 单实例冲突时会演变为每 3 秒一次的无限重启风暴）
+StartLimitIntervalSec=30
+StartLimitBurst=5
 
 [Service]
 Type=simple
 EnvironmentFile=%h/.config/aihelpme/env
 ExecStart=%h/.local/bin/aihelpmed
-KillSignal=SIGTERM           # daemon 优雅处理 SIGTERM：关闭 socket 后退出
+KillSignal=SIGTERM           # daemon 优雅处理 SIGTERM：停收新请求 + 取消在途任务
 TimeoutStopSec=10            # stop 最长等待 10s，超时 SIGKILL
 KillMode=control-group       # 默认值，显式声明与 nginx 模板对照
 Restart=on-failure
@@ -104,9 +110,37 @@ systemctl --user status aihelpmed
 journalctl --user -u aihelpmed -f         # slog JSON 日志直达 journald
 ```
 
-说明：
+### 生命周期（四阶段）与正常停止
 
-- **stop 配置**：`KillSignal=SIGTERM`（daemon 优雅处理：关 socket 后退出）+ `TimeoutStopSec=10`（stop 最长等 10s，超时 SIGKILL）+ `KillMode=control-group`（默认值显式声明）。实测 stop 瞬时完成。
-- `AIHELPME_LOG_LEVEL=debug` 等可加进 env 文件调整日志级别。
-- 重新构建后需重新 `install` 到 `~/.local/bin/`，再 `systemctl --user restart aihelpmed`。
-- 服务停止时 cli 会经 PATH 自动拉起 `aihelpmed` 兜底（setsid 脱离终端，不经 systemctl）；想让 daemon 未登录也常驻：`loginctl enable-linger $USER`。
+| 阶段 | 做什么 | 失败行为 |
+|---|---|---|
+| 启动 Start | 加载配置、单实例检查、创建 Unix Socket、初始化内存队列 | 配置缺失 / 单实例冲突 → **exit 1** |
+| 运行 Run | Serve 处理请求，worker 消费内存队列 | serve 异常 → 记日志后 exit 1 |
+| 停止 Shutdown | SIGTERM → 关 listener 停收新请求 → 取消在途 AI 调用与排队任务 | 超过 TimeoutStopSec 才被 SIGKILL |
+| 退出 Exit | 资源随进程释放 | 干净停机 **exit 0**；任何失败路径 exit 1 |
+
+正常停止的完整链路（journald 里逐条可对上）：
+
+1. `systemctl --user stop` —— systemd 收到停止请求；
+2. systemd 向 aihelpmed 发送 SIGTERM（`KillSignal`）；
+3. daemon 记 `shutdown requested` → 关闭 socket listener（停止接收新请求）→ 取消在途任务（`Daemon.Shutdown`：在途 AI 调用立即中断，排队任务随即失败、不再发起真实调用——结果本就只存在于内存，随进程消亡）；
+4. 进程正常退出，记 `daemon stopped`，**exit code 0**（实测 stop 后 2ms 内完成）；
+5. systemd 确认：unit 进入 `inactive (dead)`，`Result=success`。
+
+```bash
+systemctl --user show aihelpmed -p ActiveState,Result,ExecMainStatus   # 验证：inactive / success / 0
+```
+
+**防重启风暴**：`StartLimitIntervalSec=30` + `StartLimitBurst=5`——30s 内失败 5 次即放弃重启，unit 进入 failed（`systemctl --user restart` 恢复）。systemd 默认限速是 10s/5 次，在 `RestartSec=3` 的节奏下永远达不到阈值：一旦 socket 被别的进程占用，unit 会以 exit 1 每 3 秒失败一次、无限循环（journald 刷屏）。收编实例冲突的一条命令：
+
+```bash
+systemctl --user stop aihelpmed && pkill -x aihelpmed && systemctl --user restart aihelpmed
+```
+
+原因：早期 cli 会兜底拉起 daemon（setsid 脱离终端，不经 systemctl），该进程不受管却占住 socket，systemd 单元随后每次启动都撞上单实例检查以 exit 1 告终。cli 已不再自动拉起——daemon 未运行时直接报错并提示启动命令；如今此类冲突只可能来自手动运行的 aihelpmed（如调试时直接跑 `bin/aihelpmed`）。
+
+其余运维要点：
+
+- `AIHELPME_LOG_LEVEL=debug` 等可加进 env 文件调整日志级别；
+- 重新构建后需重新 `install` 到 `~/.local/bin/`，再 `systemctl --user restart aihelpmed`；
+- 想让 daemon 未登录也常驻：`loginctl enable-linger $USER`。

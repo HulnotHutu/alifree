@@ -1,13 +1,11 @@
 package aihelpme
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/HulnotHutu/dashscope-call/internal/bailian"
@@ -64,52 +62,22 @@ func (h *freetierHook) ensureClient() bool {
 }
 
 // loadCredentials 读 AK/SK：环境变量优先，其次 quota 工具的凭证文件
-// ~/.config/bailian-quota.env（与 quota fetch 同源，一份凭证两处使用）。
+// ~/.config/bailian-quota.env（与 quota fetch 同源，一份凭证两处使用；
+// BAILIAN_ENV_FILE 可覆盖路径，与 quota 工具的行为一致）。
 func (h *freetierHook) loadCredentials() (ak, sk, sts string, err error) {
-	ak = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_ID")
-	sk = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET")
-	sts = os.Getenv("ALIBABA_CLOUD_SECURITY_TOKEN")
-	if ak != "" && sk != "" {
-		return ak, sk, sts, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", "", "", err
-	}
-	f, err := os.Open(filepath.Join(home, ".config", "bailian-quota.env"))
-	if err != nil {
-		return "", "", "", fmt.Errorf("缺少 AK/SK：环境变量未设置且凭证文件不存在（%s）", filepath.Join(home, ".config", "bailian-quota.env"))
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+	path := os.Getenv("BAILIAN_ENV_FILE")
+	if path == "" {
+		home, herr := os.UserHomeDir()
+		if herr != nil {
+			return "", "", "", herr
 		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		k = strings.TrimSpace(k)
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch k {
-		case "ALIBABA_CLOUD_ACCESS_KEY_ID":
-			if ak == "" {
-				ak = v
-			}
-		case "ALIBABA_CLOUD_ACCESS_KEY_SECRET":
-			if sk == "" {
-				sk = v
-			}
-		case "ALIBABA_CLOUD_SECURITY_TOKEN":
-			if sts == "" {
-				sts = v
-			}
-		}
+		path = filepath.Join(home, ".config", "bailian-quota.env")
 	}
+	ak = lookupCredential("ALIBABA_CLOUD_ACCESS_KEY_ID", path)
+	sk = lookupCredential("ALIBABA_CLOUD_ACCESS_KEY_SECRET", path)
+	sts = lookupCredential("ALIBABA_CLOUD_SECURITY_TOKEN", path)
 	if ak == "" || sk == "" {
-		return "", "", "", fmt.Errorf("凭证文件里缺少 ALIBABA_CLOUD_ACCESS_KEY_ID / SECRET")
+		return "", "", "", fmt.Errorf("缺少 AK/SK：环境变量未设置且凭证文件缺失或没有同名键（%s）", path)
 	}
 	return ak, sk, sts, nil
 }

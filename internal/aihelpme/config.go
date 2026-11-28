@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"github.com/spf13/viper"
 )
 
 // Config is the daemon's call configuration, loaded from config.yaml at
@@ -21,19 +21,6 @@ type Config struct {
 	Stream       bool
 	AutoModel    bool
 	AutoFreeTier bool
-}
-
-// configFile mirrors the yaml layout; CallTimeout stays a string so that
-// "10m" parses as a duration instead of nanoseconds.
-type configFile struct {
-	WorkspaceID  string `yaml:"workspace_id"`
-	Model        string `yaml:"model"`
-	SystemPrompt string `yaml:"system_prompt"`
-	CallTimeout  string `yaml:"call_timeout"`
-	QuotaDB      string `yaml:"quota_db"`
-	Stream       bool   `yaml:"stream"`
-	AutoModel    *bool  `yaml:"auto_model"`
-	AutoFreeTier *bool  `yaml:"auto_freetier"`
 }
 
 const configExample = `workspace_id: <百炼 workspace id>
@@ -63,42 +50,45 @@ func ConfigPath() string {
 	return filepath.Join(base, "aihelpme", "config.yaml")
 }
 
-// LoadConfig reads and validates config.yaml. A missing or malformed file
-// fails with the path and a minimal example; empty workspace_id or model
-// fails with the missing field names.
+// LoadConfig reads and validates config.yaml. viper layers the sources in
+// fixed precedence — defaults, then the file, then AIHELPME_* environment
+// variables (AIHELPME_MODEL, AIHELPME_STREAM, AIHELPME_CALL_TIMEOUT, ...),
+// so a deployment can override single fields without editing the file.
+// Loading stays a startup snapshot: the runtime-switchable model and system
+// prompt live in the daemon, and file changes apply on restart. A missing
+// or malformed file fails with the path and a minimal example; empty
+// workspace_id or model fails with the missing field names.
 func LoadConfig() (*Config, error) {
 	path := ConfigPath()
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	v := viper.New()
+	v.SetConfigFile(path)
+	v.SetEnvPrefix("AIHELPME")
+	v.AutomaticEnv() // AIHELPME_<KEY> 覆盖同名配置项，未设置时回落文件值
+	v.SetDefault("stream", false)
+	v.SetDefault("auto_model", true)
+	v.SetDefault("auto_freetier", true)
+	if err := v.ReadInConfig(); err != nil {
 		return nil, fmt.Errorf("读取配置 %s 失败：%w\n配置需要如下内容：\n%s", path, err, configExample)
 	}
-	var f configFile
-	if err := yaml.Unmarshal(raw, &f); err != nil {
-		return nil, fmt.Errorf("解析配置 %s 失败：%w", path, err)
-	}
 	cfg := &Config{
-		WorkspaceID:  strings.TrimSpace(f.WorkspaceID),
-		Model:        strings.TrimSpace(f.Model),
-		SystemPrompt: strings.TrimSpace(f.SystemPrompt),
-		QuotaDB:      strings.TrimSpace(f.QuotaDB),
-		Stream:       f.Stream,
-		AutoModel:    true, // 缺省开启智能切换
-		AutoFreeTier: true, // 缺省开启用完即停 hook
+		WorkspaceID:  strings.TrimSpace(v.GetString("workspace_id")),
+		Model:        strings.TrimSpace(v.GetString("model")),
+		SystemPrompt: strings.TrimSpace(v.GetString("system_prompt")),
+		QuotaDB:      strings.TrimSpace(v.GetString("quota_db")),
+		Stream:       v.GetBool("stream"),
+		AutoModel:    v.GetBool("auto_model"),
+		AutoFreeTier: v.GetBool("auto_freetier"),
 	}
-	if f.AutoModel != nil {
-		cfg.AutoModel = *f.AutoModel
+	// GetDuration 对非法值会静默回 0（等于悄悄去掉超时），这里显式解析保住报错
+	t := strings.TrimSpace(v.GetString("call_timeout"))
+	if t == "" {
+		t = "10m"
 	}
-	if f.AutoFreeTier != nil {
-		cfg.AutoFreeTier = *f.AutoFreeTier
+	d, err := time.ParseDuration(t)
+	if err != nil {
+		return nil, fmt.Errorf("配置项 call_timeout 无效（%q）：%w", t, err)
 	}
-	cfg.CallTimeout = 10 * time.Minute
-	if t := strings.TrimSpace(f.CallTimeout); t != "" {
-		d, err := time.ParseDuration(t)
-		if err != nil {
-			return nil, fmt.Errorf("配置项 call_timeout 无效（%q）：%w", t, err)
-		}
-		cfg.CallTimeout = d
-	}
+	cfg.CallTimeout = d
 	var missing []string
 	if cfg.WorkspaceID == "" {
 		missing = append(missing, "workspace_id")
@@ -110,4 +100,33 @@ func LoadConfig() (*Config, error) {
 		return nil, fmt.Errorf("配置缺少必填项 %s（%s）", strings.Join(missing, "、"), path)
 	}
 	return cfg, nil
+}
+
+// SocketPath returns the unix socket the daemon listens on:
+// $XDG_RUNTIME_DIR/aihelpme.sock, falling back to a per-user file in the
+// system temp dir. The runtime location is per-boot and per-user, matching
+// the in-memory lifetime of the daemon.
+func SocketPath() string {
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
+		return filepath.Join(dir, "aihelpme.sock")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("aihelpme-%d.sock", os.Getuid()))
+}
+
+// lookupCredential returns one credential value with fixed precedence: the
+// process environment first, then the dotenv-style file at path (KEY=value
+// lines, # comments, optional quotes — the same layout systemd's
+// EnvironmentFile accepts, so one file serves both readers). An empty
+// result means neither source carries the key.
+func lookupCredential(key, path string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	v := viper.New()
+	v.SetConfigFile(path)
+	v.SetConfigType("env")
+	if err := v.ReadInConfig(); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(v.GetString(key))
 }

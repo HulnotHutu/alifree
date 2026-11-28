@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -143,29 +142,12 @@ func chatCompletionStream(ctx context.Context, cfg *Config, model string, messag
 	return answer, nil
 }
 
-// dashscopeKey 返回 DASHSCOPE_API_KEY：进程环境变量优先；缺失时回退读
-// ~/.config/aihelpme/env（与 systemd EnvironmentFile 同一份文件）——兜底覆盖
-// 「daemon 被无 key 的 shell 拉起」的场景。
+// dashscopeKey returns DASHSCOPE_API_KEY: the process environment first;
+// missing, the env file next to the config — the same file systemd's
+// EnvironmentFile injects, covering the case where a keyless shell spawned
+// the daemon.
 func dashscopeKey() string {
-	if k := os.Getenv("DASHSCOPE_API_KEY"); k != "" {
-		return k
-	}
-	f, err := os.Open(filepath.Join(filepath.Dir(ConfigPath()), "env"))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "DASHSCOPE_API_KEY" {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return ""
+	return lookupCredential("DASHSCOPE_API_KEY", filepath.Join(filepath.Dir(ConfigPath()), "env"))
 }
 
 // chatCompletion is the daemon's only external call: one synchronous

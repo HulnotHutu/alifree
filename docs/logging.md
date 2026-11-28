@@ -28,8 +28,6 @@ SetupLogging()   // daemon 启动时调用一次
 - 级别来自环境变量 `AIHELPME_LOG_LEVEL`（debug/info/warn/error，默认 info）；
   systemd 部署时加进 `~/.config/aihelpme/env` 即可调整
 - 服务由 systemd 托管时 stderr 自动进 journald：`journalctl --user -u aihelpmed -f`
-- cli 自动拉起的 detached daemon：stdout/stderr 落 `/dev/null`（日志随宿主消失，
-  结果在内存队列里，属有意设计）
 
 ## 事件清单
 

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,15 +16,30 @@ import (
 	"github.com/HulnotHutu/dashscope-call/internal/aihelpme"
 )
 
+// verbose enables detailed error output (-v/--verbose): the wrapped cause,
+// e.g. the raw connection error, is printed on a separate line below the
+// concise error.
+var verbose bool
+
 func main() {
+	// -v/--verbose 是全局开关，从参数中剥离、不进入问题文本
+	var args []string
+	for _, a := range os.Args[1:] {
+		switch a {
+		case "-v", "--verbose":
+			verbose = true
+		default:
+			args = append(args, a)
+		}
+	}
 	// --help/-h 优先于「有输入即提问」规则
-	if len(os.Args) > 1 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		usage()
 		return
 	}
 	// 有输入（位置参数或管道 stdin）即向 ai 提问；无输入即取最新回答。
-	if len(os.Args) > 1 || hasPipedStdin() {
-		exit(runPut(os.Args[1:]))
+	if len(args) > 0 || hasPipedStdin() {
+		exit(runPut(args))
 		return
 	}
 	exit(runGet())
@@ -35,6 +51,7 @@ func usage() {
   aihelpme "问题"              向 ai 提问（stream 模式逐字输出；阻塞模式短问题等待至多 5s）
   cat 文档 | aihelpme "总结"   管道内容拼在问题后
   aihelpme                     取最新一次的回答（未就绪会提示稍等）
+  aihelpme -v                  详细模式：错误时附带底层原因（可与任一用法组合）
   aihelpme --help              本说明
 `)
 }
@@ -50,9 +67,16 @@ func hasPipedStdin() bool {
 }
 
 // exit reports an error with status 1; nil returns quietly with status 0.
+// The error line itself stays concise; with -v the wrapped cause (the raw
+// connection error) follows on a "详细" line.
 func exit(err error) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "错误："+err.Error())
+		if verbose {
+			if cause := errors.Unwrap(err); cause != nil {
+				fmt.Fprintln(os.Stderr, "详细："+cause.Error())
+			}
+		}
 		os.Exit(1)
 	}
 }

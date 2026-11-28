@@ -5,16 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -46,18 +43,14 @@ const askWait = 5 * time.Second
 // that window and come back immediately, longer ones return res == nil and
 // keep processing daemon-side — a later Fetch returns them. In stream mode
 // every delta is forwarded to onDelta as it arrives and the returned result
-// carries the full answer. When the daemon is not running it is spawned
-// detached and the submit is retried once.
+// carries the full answer. When the daemon is not running the error says so
+// with the start hint: the cli never spawns a daemon on its own, because a
+// detached process would live outside systemd's management.
 func Ask(question string, onDelta func(string)) (*Result, error) {
 	c := NewClient()
 	id, stream, err := c.Put(question)
 	if err != nil {
-		if spawnErr := spawnDaemon(); spawnErr != nil {
-			return nil, fmt.Errorf("aihelpmed 未运行且无法拉起（%v）", spawnErr)
-		}
-		if id, stream, err = c.Put(question); err != nil {
-			return nil, err
-		}
+		return nil, connHint(err)
 	}
 	if stream {
 		return c.Stream(id, onDelta)
@@ -76,8 +69,7 @@ func (c *Client) Stream(id string, onDelta func(string)) (*Result, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("HTTP %d：%s", resp.StatusCode, truncate(string(b), 200))
+		return nil, respErr(resp)
 	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -108,6 +100,21 @@ func (c *Client) Stream(id string, onDelta func(string)) (*Result, error) {
 	return nil, fmt.Errorf("流式连接提前结束")
 }
 
+// resultResp is the JSON shape shared by the /wait and /get replies.
+type resultResp struct {
+	State  string `json:"state"`
+	ID     string `json:"id"`
+	Answer string `json:"answer"`
+	Err    string `json:"error"`
+}
+
+// respErr turns a non-200 daemon response into a compact error carrying the
+// truncated body.
+func respErr(resp *http.Response) error {
+	b, _ := io.ReadAll(resp.Body)
+	return fmt.Errorf("HTTP %d：%s", resp.StatusCode, truncate(string(b), 200))
+}
+
 // Wait blocks up to askWait for the given job's result, or returns nil when
 // it is not ready in time (state "pending").
 func (c *Client) Wait(id string) (*Result, error) {
@@ -117,12 +124,7 @@ func (c *Client) Wait(id string) (*Result, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var out struct {
-		State  string `json:"state"`
-		ID     string `json:"id"`
-		Answer string `json:"answer"`
-		Err    string `json:"error"`
-	}
+	var out resultResp
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}
@@ -134,18 +136,12 @@ func (c *Client) Wait(id string) (*Result, error) {
 
 // Fetch returns the newest finished result from the daemon, or nil when
 // nothing is ready yet (still processing, or no job at all). When the
-// daemon is not running it is spawned detached and the fetch is retried
-// once.
+// daemon is not running the error says so with the start hint (see Ask).
 func Fetch() (*Result, error) {
 	c := NewClient()
 	res, err := c.Get()
 	if err != nil {
-		if spawnErr := spawnDaemon(); spawnErr != nil {
-			return nil, fmt.Errorf("连接 aihelpmed 失败（%v）", err)
-		}
-		if res, err = c.Get(); err != nil {
-			return nil, err
-		}
+		return nil, connHint(err)
 	}
 	return res, nil
 }
@@ -163,8 +159,7 @@ func (c *Client) Put(question string) (string, bool, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return "", false, fmt.Errorf("HTTP %d：%s", resp.StatusCode, truncate(string(b), 200))
+		return "", false, respErr(resp)
 	}
 	var out struct {
 		ID     string `json:"id"`
@@ -184,12 +179,7 @@ func (c *Client) Get() (*Result, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	var out struct {
-		State  string `json:"state"`
-		ID     string `json:"id"`
-		Answer string `json:"answer"`
-		Err    string `json:"error"`
-	}
+	var out resultResp
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}
@@ -199,50 +189,28 @@ func (c *Client) Get() (*Result, error) {
 	return &Result{ID: out.ID, Answer: out.Answer, Err: out.Err}, nil
 }
 
-// spawnDaemon starts aihelpmed as a detached process and waits for its
-// socket to accept connections. The binary is looked up next to the cli
-// first (the make build layout), then on PATH (covers go run, where the cli
-// itself is a temporary binary). It is a fallback: running aihelpmed by
-// hand always works too.
-func spawnDaemon() error {
-	daemon, err := daemonBinary()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(daemon)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // new session: survives the terminal closing
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	_ = cmd.Process.Release()
-	return waitSocket()
+// connError reports that the daemon is not reachable. Its message stays
+// concise — what happened and how to start the daemon — while the raw
+// transport cause remains reachable through Unwrap for the cli's verbose
+// (-v) output.
+type connError struct {
+	cause error
 }
 
-// waitSocket 等待 unix socket 真正可连接（最长约 1s）。
-func waitSocket() error {
-	for i := 0; i < 50; i++ {
-		conn, err := net.Dial("unix", SocketPath())
-		if err == nil {
-			conn.Close()
-			return nil
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return fmt.Errorf("socket 未就绪：%s", SocketPath())
+func (e *connError) Error() string {
+	return "aihelpmed 未运行；启动：systemctl --user start aihelpmed，或直接运行 aihelpmed"
 }
 
-// daemonBinary locates aihelpmed: next to the running cli binary, else on
-// PATH.
-func daemonBinary() (string, error) {
-	if exe, err := os.Executable(); err == nil {
-		p := filepath.Join(filepath.Dir(exe), "aihelpmed")
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
+func (e *connError) Unwrap() error { return e.cause }
+
+// connHint turns connection-level failures (nothing listening on the
+// socket) into a concise connError. The cli deliberately does not spawn a
+// daemon on its own: a detached process would live outside systemd's
+// management. Other failures (HTTP status, decode) pass through unchanged.
+func connHint(err error) error {
+	var oe *net.OpError
+	if errors.As(err, &oe) {
+		return &connError{cause: err}
 	}
-	p, err := exec.LookPath("aihelpmed")
-	if err != nil {
-		return "", fmt.Errorf("找不到 aihelpmed")
-	}
-	return p, nil
+	return err
 }
