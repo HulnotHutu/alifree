@@ -49,8 +49,8 @@ var capabilityToType = map[string]string{
 	"ME": "Embedding", "TR": "Embedding",
 }
 
-// resolveModelType 从能力标签列表推断展示类型，未知返回 "-"。
-func resolveModelType(capabilities []string) string {
+// ResolveModelType 从能力标签列表推断展示类型，未知返回 "-"。
+func ResolveModelType(capabilities []string) string {
 	for _, c := range capabilities {
 		if t, ok := capabilityToType[c]; ok {
 			return t

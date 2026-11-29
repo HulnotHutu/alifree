@@ -12,7 +12,7 @@ func TestUnwrapDoubleEnvelope(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatal(err)
 	}
-	inner, err := env.unwrap()
+	inner, err := env.Unwrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestUnwrapDataV2WithoutInnerData(t *testing.T) {
 	raw := `{"data":{"DataV2":{"data":{"total":365,"list":[]}}}}`
 	var env gatewayEnvelope
 	_ = json.Unmarshal([]byte(raw), &env)
-	inner, err := env.unwrap()
+	inner, err := env.Unwrap()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestUnwrapGatewayError(t *testing.T) {
 	raw := `{"data":{"success":false,"errorCode":"BailianGateway.Login.NotLogined"}}`
 	var env gatewayEnvelope
 	_ = json.Unmarshal([]byte(raw), &env)
-	if _, err := env.unwrap(); err == nil || !containsStr(err.Error(), "NotLogined") {
+	if _, err := env.Unwrap(); err == nil || !containsStr(err.Error(), "NotLogined") {
 		t.Fatalf("应透出网关错误码，得到 %v", err)
 	}
 }

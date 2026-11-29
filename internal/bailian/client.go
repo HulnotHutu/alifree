@@ -72,13 +72,13 @@ func (c *Client) GenerateCLIToken(ctx context.Context) (string, error) {
 		CLIAccessToken string `json:"cliAccessToken"`
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
-		return "", fmt.Errorf("OpenAPI 返回非 JSON：HTTP %d, %.300s", resp.StatusCode, body)
+		return "", fmt.Errorf("OpenAPI returned non-JSON: HTTP %d, %.300s", resp.StatusCode, body)
 	}
 	if !out.Success && out.Code != "" {
-		return "", fmt.Errorf("GenerateCLIAccessToken 失败：%s - %s", out.Code, out.Message)
+		return "", fmt.Errorf("GenerateCLIAccessToken failed: %s - %s", out.Code, out.Message)
 	}
 	if out.CLIAccessToken == "" {
-		return "", fmt.Errorf("响应中没有 cliAccessToken：%.300s", body)
+		return "", fmt.Errorf("no cliAccessToken in response: %.300s", body)
 	}
 	return out.CLIAccessToken, nil
 }
@@ -100,7 +100,7 @@ type modelListPage struct {
 func (c *Client) ListModelTypes(ctx context.Context) (map[string]string, error) {
 	types := map[string]string{}
 	for page := 1; ; page++ {
-		raw, err := c.gatewayCall(ctx, "", ModelListAPI, map[string]any{
+		raw, err := c.GatewayCall(ctx, "", ModelListAPI, map[string]any{
 			"input": map[string]any{
 				"pageNo": page, "pageSize": pageSize, "name": "",
 				"providers": []any{}, "inferenceProviders": []any{}, "features": []any{},
@@ -118,7 +118,7 @@ func (c *Client) ListModelTypes(ctx context.Context) (map[string]string, error) 
 		for _, group := range data.List {
 			add := func(name string, caps []string) {
 				if name != "" {
-					types[name] = resolveModelType(caps)
+					types[name] = ResolveModelType(caps)
 					found++
 				}
 			}
@@ -138,7 +138,7 @@ func (c *Client) ListModelTypes(ctx context.Context) (map[string]string, error) 
 
 // QueryFreeQuotas 查询指定模型的免费额度原始条目。
 func (c *Client) QueryFreeQuotas(ctx context.Context, token string, models []string) ([]rawQuota, error) {
-	raw, err := c.gatewayCall(ctx, token, FreeTierAPI, map[string]any{
+	raw, err := c.GatewayCall(ctx, token, FreeTierAPI, map[string]any{
 		"queryFreeTierQuotaRequest": map[string]any{"models": models},
 	})
 	if err != nil {
@@ -172,7 +172,7 @@ func (c *Client) Snapshot(ctx context.Context) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	snap := BuildSnapshot(c.Now(), sourceURL(), types, quotas)
+	snap := BuildSnapshot(c.Now(), SourceURL(), types, quotas)
 	// 用完即停状态采集（异步接口，五大类型各一次）；失败不影响额度快照，
 	// 状态置为未知（看板显示 "—"）。
 	if ftStatus, err := c.QueryFreeTierOnly(ctx, DefaultModelTypes); err == nil {
@@ -186,7 +186,7 @@ func (c *Client) Snapshot(ctx context.Context) (*Snapshot, error) {
 	return snap, nil
 }
 
-func sourceURL() string {
+func SourceURL() string {
 	return gatewayURL + "?action=" + gatewayAction + "&product=" + gatewayProd + "&api=" + FreeTierAPI
 }
 

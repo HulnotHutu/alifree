@@ -12,6 +12,20 @@ aihelpme --help                            # 用法说明
 - `aihelpme`（cli）：**有输入即提问**（位置参数或管道 stdin），经 unix socket 发给 daemon 后**阻塞至多 5s**——短问题当场打印回答（stdout 纯净，可继续管道），超时则提示"仍在处理中"，答案稍后用裸命令取回；**无输入即取回答**。daemon 未运行时 cli 不自行拉起（避免绕过 systemd 监管），报错并提示启动命令。错误输出默认精简，`-v`（`--verbose`）追加一行"详细："给出底层原因（如原始连接错误）。
 - `aihelpmed`（daemon）：监听 socket，内存里维护问题队列与已完成结果，逐个调用百炼 compatible-mode 接口。等待 AI 的过程完全发生在 daemon 内，不占用任何终端。不落盘、无通知机制；Ctrl-C 退出即状态清空，重复启动会被单实例检查拦下。
 
+## 领域职责（五类）
+
+daemon 内部代码按五类职责组织，每类回答一个问题：
+
+| 职责 | 核心问题 | 落点（以模型调用为例） |
+|---|---|---|
+| Concept（概念） | 系统中有什么？ | `domain/model` 的 Message / ModelInfo 实体；`domain/job` 的 Job 实体（状态机 queued → running → done/failed 由 Job 自己管理） |
+| Policy（策略） | 应该遵循什么规则？ | `domain/model/policy.go`：Candidates（候选顺序）、DispositionOf（失败处置）、InterpretProtectionOutcome（保护终态判定）；`domain/job/policy.go`：消息组装 |
+| Port（端口） | 需要什么外部能力？ | `application/ports.go`（消费方定义）：ModelExecutor（推理）、ProtectionProbe（保护探针）、QuotaSnapshot（quota 快照）；`domain/job`：Repository（任务存储） |
+| Workflow（流程） | 如何完成一件事？ | `application`：ModelService.Execute（Select 选候选 → 逐个 Eligible → 执行 → ShouldFailover 处置）、JobService.Execute（StartJob → 模型执行 → FailJob/SaveResult/PublishResult，Work 出队驱动）；组件如何协作完成一次提问见 [docs/flow.md](flow.md) |
+| Adapter（适配器） | 如何用技术实现？ | `infrastructure/ai`：AIClient（DashScope HTTP）、ConsoleProtectionProbe（控制台网关）；`infrastructure/persistence`：内存任务存储、quota SQLite；`infrastructure/socketrpc`：cli RPC |
+
+判定方法：分析一个组件时依次问——它描述了什么概念？定义了什么规则？需要什么外部能力？组织了什么业务流程？通过什么技术实现？五类职责是理解视角而非目录规则（目录按 interfaces/application/domain/infrastructure 分层，组件职责以本文档为准）。
+
 ## 配置
 
 调用配置在 `~/.config/aihelpme/config.yaml`（`AIHELPME_CONFIG` 可覆盖），daemon 启动时加载，cli 不读配置：
@@ -63,7 +77,7 @@ curl -N --unix-socket $XDG_RUNTIME_DIR/aihelpme.sock "http://localhost/stream?id
 
 ## 日志
 
-daemon 走 slog，JSON 输出到 stderr，含时间与来源（文件：行号）；级别由 `AIHELPME_LOG_LEVEL` 控制（debug/info/warn/error，默认 info）。字段约定：`job_id`/`model`/`status`/`duration_ms` 标识上下文与结果，`err` 承载异常。请求入口/出口（`request start`/`request done`）、业务节点（`job started`/`job finished`）、外部调用（`api call start`/`done`/`failed`）、错误处理均有对应事件；每次调用成功后另有一条 `conversation` 记录完整对话（system、各轮、回答），多轮提示词测试可在 journald 里回溯。完整事件清单、字段契约与设计说明见 [logging.md](logging.md)。
+daemon 走 slog，JSON 输出到 stderr，含时间与来源（文件：行号，直达业务现场）；级别由 `AIHELPME_LOG_LEVEL` 控制（debug/info/warn/error，默认 info）。任务链每条事件都携带 job_id，可按任务还原完整事实链：`job accepted` → `job started` → `api attempt done/failed`（切换原因见 `model unavailable` / `model failed` 事件）→ `job result ready` → `result sent`。每次调用成功后另有一条 `conversation` 记录完整对话（system、各轮、回答），多轮提示词测试可在 journald 里回溯。事件语义、触发条件与日志边界（`result sent` ≠ 客户端收到等）见 [logging.md](logging.md)。
 
 ## systemd 用户服务部署
 

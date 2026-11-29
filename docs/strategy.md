@@ -97,8 +97,8 @@ work() ──▶ callWithFailover(ctx, streamCh, stream, msgs)
                     └─ 其余              → 记 warn 日志，下一候选
 ```
 
-- 候选生成与过期过滤：[internal/aihelpme/models.go](models.go) `AvailableTextModels`
-- 算法主体：[internal/aihelpme/daemon.go](../internal/aihelpme/daemon.go) `callWithFailover`；
+- 候选生成与过期过滤：[internal/infrastructure/persistence/quota_repository.go](../internal/infrastructure/persistence/quota_repository.go) `Available`（实现 domain/model 的 Snapshot 端口）
+- 算法主体：[internal/application/model_service.go](../internal/application/model_service.go) `ModelService.Execute`（决策表与候选策略见 [internal/domain/model/selector.go](../internal/domain/model/selector.go)）；
   worker 的单轮/流式两分支统一经它调用，`job.Stream` 决定走 SSE 流式还是阻塞调用
 - 开关：config.yaml `auto_model`（默认 `true`；关闭时退回「单模型 + 原样报错」）
 - 配置读取：config.yaml 为快照式加载，`auto_model` 改后需重启 daemon

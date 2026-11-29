@@ -35,7 +35,7 @@ type FreeTierModel struct {
 }
 
 // submitKeys 是两个批量接口各自的 Data 键名（现场捕获确认）。
-func submitKey(api string) string {
+func SubmitKey(api string) string {
 	if api == FTActivateAPI {
 		return "BatchActivateFreeTierOnlyRequest"
 	}
@@ -46,7 +46,7 @@ func submitKey(api string) string {
 // enable=true 开启（额度用尽即停），false 关闭（用尽后转按量计费）。
 func (c *Client) SetFreeTierOnly(ctx context.Context, models []string, enable bool) (json.RawMessage, error) {
 	if len(models) == 0 {
-		return nil, fmt.Errorf("未指定模型")
+		return nil, fmt.Errorf("no models specified")
 	}
 	token, err := c.GenerateCLIToken(ctx)
 	if err != nil {
@@ -56,9 +56,9 @@ func (c *Client) SetFreeTierOnly(ctx context.Context, models []string, enable bo
 	if !enable {
 		api = FTDeactivate
 	}
-	key := submitKey(api)
+	key := SubmitKey(api)
 
-	raw, err := c.gatewayCall(ctx, token, api, map[string]any{
+	raw, err := c.GatewayCall(ctx, token, api, map[string]any{
 		key: map[string]any{"models": models},
 	})
 	if err != nil {
@@ -66,7 +66,7 @@ func (c *Client) SetFreeTierOnly(ctx context.Context, models []string, enable bo
 	}
 
 	// 提交响应里拿 taskId（异步任务）；若无 taskId 说明同步完成，直接返回。
-	taskID := extractString(raw, "taskId")
+	taskID := ExtractString(raw, "taskId")
 	if taskID == "" {
 		return raw, nil
 	}
@@ -79,18 +79,18 @@ func (c *Client) SetFreeTierOnly(ctx context.Context, models []string, enable bo
 			return nil, ctx.Err()
 		case <-time.After(time.Second):
 		}
-		poll, err := c.gatewayCall(ctx, token, api, map[string]any{
+		poll, err := c.GatewayCall(ctx, token, api, map[string]any{
 			key: map[string]any{"taskId": taskID},
 		})
 		if err != nil {
 			return nil, err
 		}
 		last = poll
-		if done, payload := freeTierTaskDone(poll); done {
+		if done, payload := FreeTierTaskDone(poll); done {
 			return payload, nil
 		}
 	}
-	return last, fmt.Errorf("批量任务超时未完成（taskId=%s），最后响应：%s", taskID, last)
+	return last, fmt.Errorf("batch task timeout (taskId=%s), last response: %s", taskID, last)
 }
 
 // QueryFreeTierStatus 查询模型的用完即停状态。
@@ -104,7 +104,7 @@ func (c *Client) QueryFreeTierStatus(ctx context.Context, models []string) (json
 	if len(models) > 0 {
 		payload = map[string]any{"models": models}
 	}
-	return c.gatewayCall(ctx, token, FTStatusAPI, payload)
+	return c.GatewayCall(ctx, token, FTStatusAPI, payload)
 }
 
 // QueryFreeTierOnly 按模型类型走异步额度接口，收集每个模型的用完即停开关。
@@ -116,7 +116,7 @@ func (c *Client) QueryFreeTierOnly(ctx context.Context, modelTypes []string) (ma
 	}
 	status := map[string]bool{}
 	for _, mt := range modelTypes {
-		raw, err := c.gatewayCall(ctx, token, FTQuotaAsyncAPI, map[string]any{
+		raw, err := c.GatewayCall(ctx, token, FTQuotaAsyncAPI, map[string]any{
 			"queryFreeTierQuotaRequest": map[string]any{
 				"modelType":              mt,
 				"needOverviewInfo":       false,
@@ -127,9 +127,9 @@ func (c *Client) QueryFreeTierOnly(ctx context.Context, modelTypes []string) (ma
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", mt, err)
 		}
-		taskID := extractString(raw, "taskId")
+		taskID := ExtractString(raw, "taskId")
 		if taskID == "" {
-			return nil, fmt.Errorf("%s: 未返回 taskId：%s", mt, raw)
+			return nil, fmt.Errorf("%s: no taskId in response: %s", mt, raw)
 		}
 		var entries []rawQuota
 		for i := 0; i < 30; i++ {
@@ -138,15 +138,15 @@ func (c *Client) QueryFreeTierOnly(ctx context.Context, modelTypes []string) (ma
 				return nil, ctx.Err()
 			case <-time.After(time.Second):
 			}
-			poll, err := c.gatewayCall(ctx, token, FTQuotaAsyncAPI, map[string]any{
+			poll, err := c.GatewayCall(ctx, token, FTQuotaAsyncAPI, map[string]any{
 				"queryFreeTierQuotaRequest": map[string]any{
 					"taskId": taskID, "returnUnissuedModels": false,
 				},
 			})
 			if err != nil {
-				return nil, fmt.Errorf("%s 轮询: %w", mt, err)
+				return nil, fmt.Errorf("%s poll: %w", mt, err)
 			}
-			if done, data := freeTierQuotaEntries(poll); done {
+			if done, data := FreeTierQuotaEntries(poll); done {
 				entries = data
 				break
 			}
@@ -158,13 +158,13 @@ func (c *Client) QueryFreeTierOnly(ctx context.Context, modelTypes []string) (ma
 	return status, nil
 }
 
-// freeTierQuotaEntries 判断异步轮询响应是否已含 freeTierQuotas 结果并解析。
-func freeTierQuotaEntries(raw json.RawMessage) (bool, []rawQuota) {
+// FreeTierQuotaEntries reports whether是否已含 freeTierQuotas 结果并解析。
+func FreeTierQuotaEntries(raw json.RawMessage) (bool, []rawQuota) {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		return false, nil
 	}
-	if v, ok := findKey(m, "freeTierQuotas"); ok {
+	if v, ok := FindKey(m, "freeTierQuotas"); ok {
 		if arr, ok := v.([]any); ok {
 			data, _ := json.Marshal(arr)
 			var entries []rawQuota
@@ -176,22 +176,22 @@ func freeTierQuotaEntries(raw json.RawMessage) (bool, []rawQuota) {
 	return false, nil
 }
 
-// extractString 在多层信封里找首个指定键的字符串值。
-func extractString(raw json.RawMessage, key string) string {
+// ExtractString finds the first string首个指定键的字符串值。
+func ExtractString(raw json.RawMessage, key string) string {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		return ""
 	}
-	return findString(m, key)
+	return FindString(m, key)
 }
 
-func findString(m map[string]any, key string) string {
+func FindString(m map[string]any, key string) string {
 	if v, ok := m[key].(string); ok && v != "" {
 		return v
 	}
 	for _, v := range m {
 		if sub, ok := v.(map[string]any); ok {
-			if s := findString(sub, key); s != "" {
+			if s := FindString(sub, key); s != "" {
 				return s
 			}
 		}
@@ -205,28 +205,28 @@ var taskDoneStatus = map[string]bool{
 	"FINISH": true, "FINISHED": true, "DONE": true, "COMPLETED": true,
 }
 
-// freeTierTaskDone 判断轮询响应是否已到终态。
-func freeTierTaskDone(raw json.RawMessage) (bool, json.RawMessage) {
+// FreeTierTaskDone reports whether是否已到终态。
+func FreeTierTaskDone(raw json.RawMessage) (bool, json.RawMessage) {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil {
 		return false, raw
 	}
 	// success 布尔字段优先（部分响应直接给 true/false）
-	if v, ok := findKey(m, "success"); ok {
+	if v, ok := FindKey(m, "success"); ok {
 		if b, ok := v.(bool); ok && b {
 			return true, raw
 		}
 	}
-	if v, ok := findKey(m, "status"); ok {
+	if v, ok := FindKey(m, "status"); ok {
 		if s, ok := v.(string); ok && taskDoneStatus[strings.ToUpper(s)] {
 			return true, raw
 		}
 	}
 	// 实测终态形状：{successModels: [...], failureModels: [...], taskId: ...}
-	if _, ok := findKey(m, "successModels"); ok {
+	if _, ok := FindKey(m, "successModels"); ok {
 		return true, raw
 	}
-	if v, ok := findKey(m, "results"); ok {
+	if v, ok := FindKey(m, "results"); ok {
 		if arr, ok := v.([]any); ok && len(arr) > 0 {
 			return true, raw
 		}
@@ -234,13 +234,13 @@ func freeTierTaskDone(raw json.RawMessage) (bool, json.RawMessage) {
 	return false, raw
 }
 
-func findKey(m map[string]any, key string) (any, bool) {
+func FindKey(m map[string]any, key string) (any, bool) {
 	if v, ok := m[key]; ok {
 		return v, true
 	}
 	for _, v := range m {
 		if sub, ok := v.(map[string]any); ok {
-			if found, ok := findKey(sub, key); ok {
+			if found, ok := FindKey(sub, key); ok {
 				return found, true
 			}
 		}

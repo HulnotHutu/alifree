@@ -68,7 +68,7 @@ func SignRequest(ak, sk, stsToken string, now time.Time, nonce string) http.Head
 		strings.Join(signed, ";"), hashedBody,
 	}, "\n")
 
-	stringToSign := "ACS3-HMAC-SHA256\n" + hashHex(canonicalRequest)
+	stringToSign := "ACS3-HMAC-SHA256\n" + HashHex(canonicalRequest)
 	signature := hmacSHA256Hex(sk, stringToSign)
 
 	out := http.Header{}

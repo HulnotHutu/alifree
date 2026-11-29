@@ -5,8 +5,10 @@ Go 实现的工具集：**终端 AI 异步问答（aihelpme）** 与 **百炼免
 详细文档：
 
 - [docs/aihelpme.md](docs/aihelpme.md) —— aihelpme 用法、配置、调试接口、流式模式、systemd 部署与生命周期（SIGTERM → exit 0）
+- [docs/flow.md](docs/flow.md) —— aihelpmed 任务执行主流程：提交/执行/交付三段式协作、failover 循环、保护探测触发时机
 - [docs/strategy.md](docs/strategy.md) —— 模型自动切换（额度耗尽 failover）的算法思路、实现与实测效果
-- [docs/logging.md](docs/logging.md) —— 日志系统设计：事件清单、字段契约、journald 查询
+- [docs/logging.md](docs/logging.md) —— 日志系统设计：直达 slog 约定、job_id 关联契约、五问事实链、日志边界
+- [docs/logging-events.json](docs/logging-events.json) —— 日志事件契约（机器可读）：36 个事件的字段、类型、必需性与语义
 - [docs/dashscope-api.md](docs/dashscope-api.md) —— DashScope / Model Studio API 的 curl 参考（模型列表、可用性检查、原生 Generation API 等）
 
 ## 目录
@@ -26,20 +28,20 @@ Go 实现的工具集：**终端 AI 异步问答（aihelpme）** 与 **百炼免
 dashscope-call/
 ├── cmd/quota/            # 入口：quota fetch / serve / history
 ├── cmd/aihelpme/         # cli：有输入即提问 / 无输入取回答
-├── cmd/aihelpmed/        # daemon：内存队列 + unix socket + AI 调用
-├── web-ui/               # React 前端（Vite + antd + ECharts）：看板与模型测试台
-├── webui.go              # go:embed web-ui/dist，单二进制托管 React SPA
+├── cmd/aihelpmed/        # daemon 入口（组合根：装配控制层/服务层/数据交互层并监听 unix socket）
 ├── internal/
-│   ├── aihelpme/         # cli/daemon 共用：daemon 内存队列、socket RPC、配置加载、compatible-mode 调用
+│   ├── interfaces/http/  # 控制层：aihelpme daemon 的 HTTP 端点（编排 service）
+│   ├── application/      # 服务层：JobService（队列/worker）、ModelService（切换/failover + 账户保护规则）、消费方定义的端口（ports.go）
+│   ├── domain/           # 领域层：job（实体/存储端口/组装策略）、model（实体/候选与处置策略）
+│   ├── infrastructure/   # 数据交互层：persistence（内存任务存储、quota 快照）、ai（推理 HTTP、控制台网关适配）、socketrpc（cli RPC）
+│   ├── config/           # aihelpme 配置加载与凭证查找
 │   ├── bailian/          # ACS3 签名、CLI token、控制台网关、额度快照
 │   ├── dashscope/        # 模型推理客户端（OpenAI 兼容 + DashScope 原生）
-│   ├── store/            # SQLite 存储（snapshots + model_quotas 两表）
+│   ├── store/            # SQLite 存储（snapshots + model_quotas 两表；schema 迁移见 store/migrations/*.sql）
 │   ├── format/           # K/M 数字与到期日格式化
-│   └── app/              # cobra 命令、Gin 服务、推理代理、SSE 任务进度
-├── docs/                 # 详细文档（aihelpme、DashScope API curl 参考）
+│   └── app/              # cobra 命令、Gin 服务、推理代理、SSE 任务进度、内嵌看板/测试台页面（static/*.html）
+├── docs/                 # 详细文档（aihelpme、flow 主流程、logging 事件契约、DashScope API curl 参考、ROUTE/status 调研记录）
 ├── data/                 # SQLite 库（运行时生成，已 gitignore）
-├── ROUTE.md              # DashScope API 路由调研
-├── status.md             # 免费额度接口调研记录（含网页版 cookie 路线）
 └── Makefile
 ```
 
@@ -48,17 +50,16 @@ dashscope-call/
 需要 Go 1.24+（模块代理不通时可设 `HTTPS_PROXY` 指向本地代理）：
 
 ```bash
-make build     # 构建 bin/quota、bin/aihelpme 与 bin/aihelpmed（首次自动 npm install + 前端构建）
-make web       # 仅重建前端（web-ui/dist，改了 React 代码后跑）
+make build     # 构建 bin/quota、bin/aihelpme 与 bin/aihelpmed
 make test      # 单元测试
 make vet fmt   # 静态检查与格式化
 ```
 
-前端开发热重载：`cd web-ui && npm run dev`（Vite HMR，/api 代理到本机 8377）+ `air -c .air.toml`（Go 热重载）；生产模式由 `quota serve` 直接托管 embed 的 React 构建产物。
+看板与测试台是内嵌单页（`internal/app/static/*.html`，ECharts vendor 进二进制、离线可用）：改完页面重新 `make build` 即可。
 
 ## 终端 AI 异步问答（aihelpme）
 
-docker 式的 cli/daemon 结构：`aihelpme` 是薄客户端，`aihelpmed` 是常驻 daemon，队列和结果全部保存在 daemon 内存里，不落盘。
+docker 式的 cli/daemon 结构：`aihelpme` 是薄客户端，`aihelpmed` 是常驻 daemon，队列和结果全部保存在 daemon 内存里，不落盘。daemon 内部按四层组织——控制层（HTTP 端点：解码校验 → 编排 service）→ 服务层（JobService 队列与 worker、ModelService 切换/failover/账户保护）→ 领域层（job 状态机实体由 Job 自己管理生命周期、模型调用的候选与处置策略）→ 数据交互层（推理 HTTP、quota 快照、控制台网关、cli RPC）；详见下方目录结构与 [docs/aihelpme.md](docs/aihelpme.md)。
 
 ```bash
 aihelpme "Go 里怎么原子地交换两个 int？"   # 提问：config.yaml stream:true 时逐字输出，否则阻塞至多 5s
@@ -68,7 +69,7 @@ aihelpme -v                                # 详细模式：错误时附带底�
 aihelpme --help                            # 用法说明
 ```
 
-**详细文档见 [docs/aihelpme.md](docs/aihelpme.md)**：config.yaml 配置、调试接口（`/list`、`/model`、`/prompt`）、流式模式、slog 日志、systemd 部署与生命周期（SIGTERM → exit 0）。
+**详细文档见 [docs/aihelpme.md](docs/aihelpme.md)**：config.yaml 配置（支持 `AIHELPME_*` 环境变量覆盖）、调试接口（`/list`、`/model`、`/prompt`）、流式模式、slog 日志（事件契约见 [docs/logging-events.json](docs/logging-events.json)）、systemd 部署与生命周期（SIGTERM → exit 0）。
 
 ## 免费额度 CLI（quota fetch）
 
@@ -135,7 +136,7 @@ JSON 输出结构（`--json`，与旧版 Python 工具的归档格式完全一�
 2. 匿名调用控制台网关的 `listFoundationModels` 获取模型清单；
 3. 带 `Authorization: Bearer <token>` 调用 `queryFreeTierQuota` 获取额度，过滤出 `quotaStatus=VALID` 且额度大于 0 的模型。
 
-更完整的接口调研记录（含网页版 cookie 接口、官方 CLI 源码结论、凭证合规路径）见 `status.md`。
+更完整的接口调研记录（含网页版 cookie 接口、官方 CLI 源码结论、凭证合规路径）见 `docs/status.md`。
 
 ## 额度看板（quota serve）
 
@@ -149,7 +150,7 @@ JSON 输出结构（`--json`，与旧版 Python 工具的归档格式完全一�
 - 数据源是项目内的 SQLite 库 `data/quota.db`（`--db` / `BAILIAN_DB` 可改，WAL 模式）；
 - 首次打开库时，会把旧版 JSON 归档（`~/.local/share/bailian-quota/free-quota-*.json`）一次性迁入，旧文件保留不动；
 - 页面右上角的「刷新」按钮抓取一次并写入库，需要凭证（见下节）；
-- **可视化面板**（ECharts，随 React 构建打包进二进制）：各类型剩余额度、到期时间分布、剩余比例分布、快照历史趋势（随 cron 每日抓取自然生长）；前三张图跟随当前筛选视图；
+- **可视化面板**（ECharts vendor 进二进制）：各类型剩余额度、到期时间分布、剩余比例分布、快照历史趋势（随 cron 每日抓取自然生长）；前三张图跟随当前筛选视图；
 - **模型测试台**（`/playground`）：七大模型类型各自的输入/输出形态与官方参数——文本对话、文生图/视频生成（提交立即返回，进度经 SSE 实时推送）、图+文理解、语音识别、语音合成、向量相似度、排序；走服务端代理 `/api/infer/*`，`DASHSCOPE_API_KEY`（sk-）只在服务端使用，凭证文件加一行即用；
 - 列表支持搜索、类型筛选、点表头排序与分页（每页 20/50/100 可选），筛选或排序变化自动回到第一页；
 - 服务只绑定 `127.0.0.1`，凭证只在服务端进程内使用，不会发送到浏览器；
@@ -193,7 +194,7 @@ sqlite3 data/quota.db 'SELECT id, fetched_at, with_quota FROM snapshots ORDER BY
 
 - AK/SK 是唯一能无人值守查询免费额度的凭证；浏览器授权（官方 `bl auth login --console` 流程）也可查询，但 token 会过期、需人工重新授权；
 - 不要把真实 AK/SK 提交到 Git 仓库（`.gitignore` 已排除 `*.env`）；
-- `GenerateCLIAccessToken` 是控制台内部接口（未收录在公开 API 目录），本工具复刻的是官方 CLI 的实现；如需完全文档化的路径，可安装官方 CLI 使用 `bl usage free`（详见 `status.md`）。
+- `GenerateCLIAccessToken` 是控制台内部接口（未收录在公开 API 目录），本工具复刻的是官方 CLI 的实现；如需完全文档化的路径，可安装官方 CLI 使用 `bl usage free`（详见 `docs/status.md`）。
 
 ## License
 

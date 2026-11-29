@@ -12,7 +12,7 @@ func DefaultEnvFile() string {
 	if v := os.Getenv("BAILIAN_ENV_FILE"); v != "" {
 		return v
 	}
-	return filepath.Join(home(), ".config", "bailian-quota.env")
+	return filepath.Join(Home(), ".config", "bailian-quota.env")
 }
 
 // DefaultDBPath 返回默认 SQLite 路径：项目内 data/quota.db（相对当前目录，
@@ -24,7 +24,7 @@ func DefaultDBPath() string {
 	return filepath.Join("data", "quota.db")
 }
 
-func home() string {
+func Home() string {
 	h, err := os.UserHomeDir()
 	if err != nil {
 		return "."

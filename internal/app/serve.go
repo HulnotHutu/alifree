@@ -18,7 +18,7 @@ import (
 	"github.com/HulnotHutu/dashscope-call/internal/store"
 )
 
-func newServeCmd() *cobra.Command {
+func NewServeCmd() *cobra.Command {
 	var (
 		host    string
 		port    int
@@ -42,7 +42,7 @@ func newServeCmd() *cobra.Command {
 			addr := host + ":" + fmt.Sprint(port)
 			httpSrv := &http.Server{
 				Addr:              addr,
-				Handler:           srv.mux(),
+				Handler:           srv.Mux(),
 				ReadHeaderTimeout: 10 * time.Second,
 			}
 
@@ -81,55 +81,55 @@ type server struct {
 	envFile string
 }
 
-func (s *server) mux() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /", s.handlePage)
-	mux.HandleFunc("GET /playground", s.handlePlayground)
-	mux.HandleFunc("GET /static/echarts.min.js", s.handleEcharts)
-	mux.HandleFunc("GET /api/quota", s.handleQuota)
-	mux.HandleFunc("GET /api/history", s.handleHistory)
-	mux.HandleFunc("GET /api/key-status", s.handleKeyStatus)
-	mux.HandleFunc("POST /api/infer/chat", s.handleInferChat)
-	mux.HandleFunc("POST /api/infer/embeddings", s.handleInferEmbeddings)
-	mux.HandleFunc("POST /api/infer/imagegen", s.handleInferImageGen)
-	mux.HandleFunc("POST /api/refresh", s.handleRefresh)
-	return mux
+func (s *server) Mux() http.Handler {
+	Mux := http.NewServeMux()
+	Mux.HandleFunc("GET /", s.HandlePage)
+	Mux.HandleFunc("GET /playground", s.HandlePlayground)
+	Mux.HandleFunc("GET /static/echarts.min.js", s.HandleEcharts)
+	Mux.HandleFunc("GET /api/quota", s.HandleQuota)
+	Mux.HandleFunc("GET /api/history", s.HandleHistory)
+	Mux.HandleFunc("GET /api/key-status", s.HandleKeyStatus)
+	Mux.HandleFunc("POST /api/infer/chat", s.HandleInferChat)
+	Mux.HandleFunc("POST /api/infer/embeddings", s.HandleInferEmbeddings)
+	Mux.HandleFunc("POST /api/infer/imagegen", s.HandleInferImageGen)
+	Mux.HandleFunc("POST /api/refresh", s.HandleRefresh)
+	return Mux
 }
 
-// handlePlayground 返回模型测试台页面。
-func (s *server) handlePlayground(w http.ResponseWriter, r *http.Request) {
+// HandlePlayground 返回模型测试台页面。
+func (s *server) HandlePlayground(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(playgroundHTML())
+	_, _ = w.Write(PlaygroundHTML())
 }
 
-func (s *server) handleEcharts(w http.ResponseWriter, r *http.Request) {
+func (s *server) HandleEcharts(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=86400")
-	_, _ = w.Write(echartsJS())
+	_, _ = w.Write(EchartsJS())
 }
 
-// handleHistory 返回最近抓取记录，供历史趋势图使用。
-func (s *server) handleHistory(w http.ResponseWriter, r *http.Request) {
+// HandleHistory 返回最近抓取记录，供历史趋势图使用。
+func (s *server) HandleHistory(w http.ResponseWriter, r *http.Request) {
 	runs, err := s.store.History(200)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		WriteError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if runs == nil {
 		runs = []store.RunInfo{}
 	}
-	writeJSON(w, http.StatusOK, runs)
+	WriteJSON(w, http.StatusOK, runs)
 }
 
-func (s *server) handlePage(w http.ResponseWriter, r *http.Request) {
+func (s *server) HandlePage(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
-		writeError(w, http.StatusNotFound, "not found")
+		WriteError(w, http.StatusNotFound, "not found")
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(dashboardHTML())
+	_, _ = w.Write(DashboardHTML())
 }
 
 // apiEnvelope 与看板前端的 JSON 契约。
@@ -143,15 +143,15 @@ type apiEnvelope struct {
 type apiMeta struct {
 	DB          string   `json:"db"`
 	SnapshotID  int64    `json:"snapshotId,omitempty"`
-	AgeHours    *float64 `json:"ageHours,omitempty"`
+	AgeHours    *float64 `json:"AgeHours,omitempty"`
 	Credentials bool     `json:"credentials"`
 }
 
-func (s *server) handleQuota(w http.ResponseWriter, r *http.Request) {
+func (s *server) HandleQuota(w http.ResponseWriter, r *http.Request) {
 	meta := &apiMeta{DB: s.store.DBPath, Credentials: LoadCredentials(s.envFile).Complete()}
 	id, snap, err := s.store.Latest()
 	if err != nil {
-		writeJSON(w, http.StatusOK, apiEnvelope{
+		WriteJSON(w, http.StatusOK, apiEnvelope{
 			OK:    false,
 			Error: err.Error() + "。先运行 `quota fetch --save` 抓取一次，或配置凭证后在页面里刷新。",
 			Meta:  meta,
@@ -159,16 +159,16 @@ func (s *server) handleQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta.SnapshotID = id
-	if age, ok := ageHours(snap.FetchedAt); ok {
+	if age, ok := AgeHours(snap.FetchedAt); ok {
 		meta.AgeHours = &age
 	}
-	writeJSON(w, http.StatusOK, apiEnvelope{OK: true, Data: snap, Meta: meta})
+	WriteJSON(w, http.StatusOK, apiEnvelope{OK: true, Data: snap, Meta: meta})
 }
 
-func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+func (s *server) HandleRefresh(w http.ResponseWriter, r *http.Request) {
 	creds := LoadCredentials(s.envFile)
 	if !creds.Complete() {
-		writeJSON(w, http.StatusOK, apiEnvelope{
+		WriteJSON(w, http.StatusOK, apiEnvelope{
 			OK:    false,
 			Error: fmt.Sprintf("缺少凭证，无法刷新。请在 %s 写入 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET（见 README），保存后直接再点刷新即可，无需重启。", s.envFile),
 			Meta:  &apiMeta{DB: s.store.DBPath, Credentials: false},
@@ -180,27 +180,27 @@ func (s *server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	snap, err := bailian.NewClient(creds.AK, creds.SK, creds.STS).Snapshot(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusOK, apiEnvelope{
+		WriteJSON(w, http.StatusOK, apiEnvelope{
 			OK:    false,
 			Error: "抓取失败：" + err.Error(),
 			Meta:  &apiMeta{DB: s.store.DBPath, Credentials: true},
 		})
 		return
 	}
-	id, err := s.store.Save(snap)
+	id, err := s.store.SaveSnapshot(snap)
 	if err != nil {
-		writeJSON(w, http.StatusOK, apiEnvelope{OK: false, Error: "保存失败：" + err.Error()})
+		WriteJSON(w, http.StatusOK, apiEnvelope{OK: false, Error: "保存失败：" + err.Error()})
 		return
 	}
 	zero := 0.0
-	writeJSON(w, http.StatusOK, apiEnvelope{
+	WriteJSON(w, http.StatusOK, apiEnvelope{
 		OK:   true,
 		Data: snap,
 		Meta: &apiMeta{DB: s.store.DBPath, SnapshotID: id, AgeHours: &zero, Credentials: true},
 	})
 }
 
-func ageHours(fetchedAt string) (float64, bool) {
+func AgeHours(fetchedAt string) (float64, bool) {
 	t, err := time.Parse(time.RFC3339, fetchedAt)
 	if err != nil {
 		return 0, false
@@ -208,21 +208,21 @@ func ageHours(fetchedAt string) (float64, bool) {
 	return time.Since(t).Hours(), true
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = encodeJSON(w, v)
+	_ = EncodeJSON(w, v)
 }
 
-// encodeJSON 输出缩进、非 HTML 转义的 JSON。
-func encodeJSON(w io.Writer, v any) error {
+// EncodeJSON 输出缩进、非 HTML 转义的 JSON。
+func EncodeJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }
 
-func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"ok": false, "error": msg})
+func WriteError(w http.ResponseWriter, status int, msg string) {
+	WriteJSON(w, status, map[string]any{"ok": false, "error": msg})
 }

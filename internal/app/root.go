@@ -21,13 +21,13 @@ import (
 
 // Execute 运行 quota 命令行工具（fetch / serve / history）。
 func Execute() {
-	if err := newRootCmd().Execute(); err != nil {
+	if err := NewRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "错误："+err.Error())
 		os.Exit(1)
 	}
 }
 
-func newRootCmd() *cobra.Command {
+func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "quota",
 		Short: "百炼（Model Studio）免费额度查询与看板",
@@ -39,11 +39,11 @@ Bearer token 查询免费额度（详见 status.md）。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newFetchCmd(), newServeCmd(), newHistoryCmd(), newFreetierCmd())
+	root.AddCommand(NewFetchCmd(), NewServeCmd(), NewHistoryCmd(), NewFreetierCmd())
 	return root
 }
 
-func newFreetierCmd() *cobra.Command {
+func NewFreetierCmd() *cobra.Command {
 	var (
 		enable    bool
 		disable   bool
@@ -68,7 +68,7 @@ func newFreetierCmd() *cobra.Command {
   quota freetier --disable qwen3.8-flash  # 关闭
   quota freetier --enable --all           # 一次开启全部有额度模型（读最新快照）`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			creds := resolveCreds(ak, sk, stsToken, envFile)
+			creds := ResolveCreds(ak, sk, stsToken, envFile)
 			if !creds.Complete() {
 				return fmt.Errorf("缺少凭证：请设置 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET（或用 --env-file 指定凭证文件）")
 			}
@@ -132,7 +132,7 @@ func newFreetierCmd() *cobra.Command {
 				}
 
 				if asJSON {
-					return encodeJSON(out, map[string]any{
+					return EncodeJSON(out, map[string]any{
 						"action": action, "success": success, "failure": failed,
 					})
 				}
@@ -207,7 +207,7 @@ func newFreetierCmd() *cobra.Command {
 	return cmd
 }
 
-func newFetchCmd() *cobra.Command {
+func NewFetchCmd() *cobra.Command {
 	var (
 		asJSON   bool
 		save     bool
@@ -223,7 +223,7 @@ func newFetchCmd() *cobra.Command {
   quota fetch --json          # JSON 输出
   quota fetch --save          # 保存到 SQLite 库（cron / 看板刷新用）`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			creds := resolveCreds(ak, sk, stsToken, envFile)
+			creds := ResolveCreds(ak, sk, stsToken, envFile)
 			if !creds.Complete() {
 				return fmt.Errorf("缺少凭证：请设置 ALIBABA_CLOUD_ACCESS_KEY_ID / ALIBABA_CLOUD_ACCESS_KEY_SECRET（或用 --env-file 指定凭证文件）")
 			}
@@ -242,7 +242,7 @@ func newFetchCmd() *cobra.Command {
 					return err
 				}
 				defer st.Close()
-				id, err := st.Save(snap)
+				id, err := st.SaveSnapshot(snap)
 				if err != nil {
 					return err
 				}
@@ -251,9 +251,9 @@ func newFetchCmd() *cobra.Command {
 				return nil
 			}
 			if asJSON {
-				return encodeJSON(cmd.OutOrStdout(), snap)
+				return EncodeJSON(cmd.OutOrStdout(), snap)
 			}
-			printTable(cmd, snap)
+			PrintTable(cmd, snap)
 			return nil
 		},
 	}
@@ -267,7 +267,7 @@ func newFetchCmd() *cobra.Command {
 	return cmd
 }
 
-func newHistoryCmd() *cobra.Command {
+func NewHistoryCmd() *cobra.Command {
 	var (
 		limit  int
 		dbPath string
@@ -310,8 +310,8 @@ func newHistoryCmd() *cobra.Command {
 	return cmd
 }
 
-// resolveCreds 组装凭证：显式 flag > 环境变量 > 凭证文件（与旧版一致，文件覆盖环境变量）。
-func resolveCreds(ak, sk, sts, envFile string) Credentials {
+// ResolveCreds 组装凭证：显式 flag > 环境变量 > 凭证文件（与旧版一致，文件覆盖环境变量）。
+func ResolveCreds(ak, sk, sts, envFile string) Credentials {
 	creds := LoadCredentials(envFile)
 	if ak != "" {
 		creds.AK = ak
@@ -325,7 +325,7 @@ func resolveCreds(ak, sk, sts, envFile string) Credentials {
 	return creds
 }
 
-func printTable(cmd *cobra.Command, snap *bailian.Snapshot) {
+func PrintTable(cmd *cobra.Command, snap *bailian.Snapshot) {
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "免费额度：%d 个模型有额度（共 %d 个模型）\n",
 		snap.Summary.WithQuota, snap.Summary.TotalModels)

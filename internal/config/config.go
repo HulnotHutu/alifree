@@ -1,4 +1,8 @@
-package aihelpme
+// Package config loads the aihelpme daemon configuration: the YAML file
+// (AIHELPME_CONFIG or the XDG default) layered with AIHELPME_* environment
+// overrides, the unix socket location, and the dotenv credential lookup
+// shared by the inference client and the protection probe.
+package config
 
 import (
 	"fmt"
@@ -63,7 +67,7 @@ func LoadConfig() (*Config, error) {
 	v := viper.New()
 	v.SetConfigFile(path)
 	v.SetEnvPrefix("AIHELPME")
-	v.AutomaticEnv() // AIHELPME_<KEY> 覆盖同名配置项，未设置时回落文件值
+	v.AutomaticEnv() // AIHELPME_<KEY> overrides the same-named key; unset falls back to the file value
 	v.SetDefault("stream", false)
 	v.SetDefault("auto_model", true)
 	v.SetDefault("auto_freetier", true)
@@ -113,12 +117,12 @@ func SocketPath() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("aihelpme-%d.sock", os.Getuid()))
 }
 
-// lookupCredential returns one credential value with fixed precedence: the
+// LookupCredential returns one credential value with fixed precedence: the
 // process environment first, then the dotenv-style file at path (KEY=value
 // lines, # comments, optional quotes — the same layout systemd's
 // EnvironmentFile accepts, so one file serves both readers). An empty
 // result means neither source carries the key.
-func lookupCredential(key, path string) string {
+func LookupCredential(key, path string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}

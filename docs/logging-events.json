@@ -1,0 +1,722 @@
+{
+  "version": "1.0.0",
+  "updated": "2026-11-28",
+  "description": "aihelpmed 日志事件目录与 Schema（唯一权威契约；改 slog 调用时必须同步本文件）",
+  "levels": [
+    "debug",
+    "info",
+    "warn",
+    "error"
+  ],
+  "types": [
+    "string",
+    "int",
+    "int64",
+    "bool",
+    "json"
+  ],
+  "planes": {
+    "lifecycle": {
+      "description": "进程生命周期（main 组合根）：启动、就绪、停止、退出"
+    },
+    "job": {
+      "description": "任务平面：一次提问从接受到交付的完整事实链",
+      "implicit_fields": {
+        "job_id": "任务关联键（string）。经 withJobLogger 的 context logger 自动附加，事件里不显式声明；类型 string、恒出现"
+      }
+    },
+    "http": {
+      "description": "HTTP 平面：端点入口/出口与请求校验"
+    },
+    "management": {
+      "description": "管理平面：运行时管理操作（模型/提示词切换）"
+    },
+    "freetier": {
+      "description": "管理平面：用完即停自动开启闭环（resp 为嵌套 JSON 对象）"
+    }
+  },
+  "events": [
+    {
+      "name": "config load failed",
+      "plane": "lifecycle",
+      "level": "error",
+      "fact": "配置加载或校验失败，daemon 以 exit 1 退出",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "失败原因（缺文件含示例提示 / 缺必填项 / 解析错误）"
+        }
+      }
+    },
+    {
+      "name": "another daemon instance is running",
+      "plane": "lifecycle",
+      "level": "warn",
+      "fact": "单实例检查发现 socket 已被其他进程占用，daemon 以 exit 1 退出",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {
+        "socket": {
+          "type": "string",
+          "required": true,
+          "semantic": "被占用的 unix socket 路径"
+        }
+      }
+    },
+    {
+      "name": "listen failed",
+      "plane": "lifecycle",
+      "level": "error",
+      "fact": "unix socket 监听失败，daemon 以 exit 1 退出",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {
+        "socket": {
+          "type": "string",
+          "required": true,
+          "semantic": "目标 socket 路径"
+        },
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "监听失败原因"
+        }
+      }
+    },
+    {
+      "name": "daemon started",
+      "plane": "lifecycle",
+      "level": "info",
+      "fact": "配置加载、socket 绑定、内存队列初始化全部完成；尚未进入 Accept 循环，不代表服务已可处理请求",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {
+        "socket": {
+          "type": "string",
+          "required": true,
+          "semantic": "监听的 unix socket 路径"
+        },
+        "pid": {
+          "type": "int",
+          "required": true,
+          "semantic": "daemon 进程号"
+        },
+        "workspace": {
+          "type": "string",
+          "required": true,
+          "semantic": "百炼业务空间 ID"
+        },
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "配置的首选模型（启动值，运行时可切换）"
+        },
+        "quota_db": {
+          "type": "string",
+          "required": true,
+          "semantic": "quota SQLite 路径（可为空，空则 failover 降级）"
+        },
+        "call_timeout": {
+          "type": "string",
+          "required": true,
+          "semantic": "单次推理调用超时（如 10m0s）"
+        }
+      }
+    },
+    {
+      "name": "shutdown requested",
+      "plane": "lifecycle",
+      "level": "info",
+      "fact": "收到 SIGTERM/INT 进入停止阶段：先关 listener 停收新请求，再取消在途任务",
+      "emitter": "cmd/aihelpmed/main.go main.main（信号 goroutine）",
+      "fields": {
+        "signal": {
+          "type": "string",
+          "required": true,
+          "semantic": "信号名（syscall.SIGTERM / interrupt）"
+        }
+      }
+    },
+    {
+      "name": "service ready",
+      "plane": "lifecycle",
+      "level": "info",
+      "fact": "即将进入 Accept 循环，从这条日志起服务可用",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {}
+    },
+    {
+      "name": "serve exited",
+      "plane": "lifecycle",
+      "level": "error",
+      "fact": "Serve 以非预期错误退出（正常关闭的 net.ErrClosed / http.ErrServerClosed 不走此路径），daemon 以 exit 1 退出",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "Serve 返回的错误"
+        }
+      }
+    },
+    {
+      "name": "daemon stopped",
+      "plane": "lifecycle",
+      "level": "info",
+      "fact": "干净停机路径完成，进程以 exit 0 退出",
+      "emitter": "cmd/aihelpmed/main.go main.main",
+      "fields": {}
+    },
+    {
+      "name": "job accepted",
+      "plane": "job",
+      "level": "info",
+      "fact": "请求已被接受并入队；在派发 worker 之前发出，保证 accepted → started 顺序",
+      "emitter": "internal/application/job_service.go JobService.Submit",
+      "fields": {
+        "job_id": {
+          "type": "string",
+          "required": true,
+          "semantic": "任务标识，全链路关联键"
+        },
+        "question_chars": {
+          "type": "int",
+          "required": true,
+          "semantic": "问题字符数（rune 计）"
+        },
+        "stream": {
+          "type": "bool",
+          "required": true,
+          "semantic": "交付方式：true 流式 / false 阻塞"
+        }
+      },
+      "job_id_source": "explicit"
+    },
+    {
+      "name": "job started",
+      "plane": "job",
+      "level": "info",
+      "fact": "worker 开始处理队列头部任务；model 是初始首选模型，实际使用模型以 job result ready / api attempt done 为准",
+      "emitter": "internal/application/job_service.go JobService.StartJob",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "初始首选模型"
+        },
+        "prompt_chars": {
+          "type": "int",
+          "required": true,
+          "semantic": "生效 system prompt 字符数（可为 0 = 未设置）"
+        },
+        "question_chars": {
+          "type": "int",
+          "required": true,
+          "semantic": "问题字符数（rune 计）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "api attempt started",
+      "plane": "job",
+      "level": "debug",
+      "fact": "failover 链上一次候选模型的请求即将发出（每次尝试各一条）",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "本次尝试的候选模型"
+        },
+        "workspace": {
+          "type": "string",
+          "required": true,
+          "semantic": "百炼业务空间 ID"
+        },
+        "stream": {
+          "type": "bool",
+          "required": false,
+          "semantic": "仅流式尝试附加：true（阻塞尝试无此字段）"
+        },
+        "turns": {
+          "type": "int",
+          "required": true,
+          "semantic": "消息轮数（含 system）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "api attempt done",
+      "plane": "job",
+      "level": "info",
+      "fact": "该次尝试完整消费了响应（阻塞读满或流式读到结束）——本次调用成功；不涉及结果交付",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "本次尝试的候选模型"
+        },
+        "duration_ms": {
+          "type": "int64",
+          "required": true,
+          "semantic": "该次尝试耗时（毫秒）"
+        },
+        "answer_chars": {
+          "type": "int",
+          "required": true,
+          "semantic": "答案字符数（rune 计）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "api attempt failed",
+      "plane": "job",
+      "level": "error",
+      "fact": "该次尝试失败（服务端错误、超时或上下文取消）",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "本次尝试的候选模型"
+        },
+        "duration_ms": {
+          "type": "int64",
+          "required": true,
+          "semantic": "失败前耗时（毫秒）"
+        },
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "失败原因（上游错误原样透出）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "model failed, failover to next candidate",
+      "plane": "job",
+      "level": "warn",
+      "fact": "候选尝试失败且处置决策为 TryNext：切换下一个候选重试（原因在 err）",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "被放弃的候选模型"
+        },
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "失败原因"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "model failover",
+      "plane": "job",
+      "level": "info",
+      "fact": "当前模型状态因 failover 成功而迁移（from → to）；调用成败以 attempt 事件为准，本条只记录状态迁移",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "from": {
+          "type": "string",
+          "required": true,
+          "semantic": "切换前模型"
+        },
+        "to": {
+          "type": "string",
+          "required": true,
+          "semantic": "切换后模型（本次实际使用）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "model unavailable, starting from best candidate",
+      "plane": "job",
+      "level": "warn",
+      "fact": "当前模型不在 quota 快照可用名单（已耗尽/过期/下线），直接从最优候选开始——此次切换没有失败调用，原因由本事件表达而非 api attempt failed",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "被跳过的当前模型"
+        },
+        "reason": {
+          "type": "string",
+          "required": true,
+          "semantic": "跳过原因，恒为 not in available quota snapshot"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "quota snapshot unavailable, failover degraded to current model",
+      "plane": "job",
+      "level": "warn",
+      "fact": "quota 快照读取失败，failover 降级为仅尝试当前模型",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "快照读取错误（未配置 quota_db / 文件缺失 / 解析失败）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "quota snapshot has no available model, failover degraded to current model",
+      "plane": "job",
+      "level": "warn",
+      "fact": "快照可用但没有任何可用模型，failover 降级为仅尝试当前模型",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {},
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "conversation",
+      "plane": "job",
+      "level": "info",
+      "fact": "一次成功调用的完整对话（system、各轮、回答）；结果队列只在内存，此为唯一持久痕迹；记录模型交换了什么，不构成结果已校验或已交付的证据；全文入 journald（隐私边界见文档）",
+      "emitter": "internal/application/model_service.go ModelService.Execute",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "实际使用的模型"
+        },
+        "turns": {
+          "type": "json",
+          "required": true,
+          "semantic": "消息数组（元素 {role, content}：system、各轮 user、末位 assistant 回答）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "job result ready",
+      "plane": "job",
+      "level": "info",
+      "fact": "答案已生成并存入内存队列；不代表交付——交付由 result sent 表达，客户端断流时不会有 result sent",
+      "emitter": "internal/application/job_service.go JobService.SaveResult",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "实际使用的模型（failover 后可与 job started 不同）"
+        },
+        "duration_ms": {
+          "type": "int64",
+          "required": true,
+          "semantic": "任务总耗时（毫秒，含全部尝试）"
+        },
+        "answer_chars": {
+          "type": "int",
+          "required": true,
+          "semantic": "答案字符数（rune 计）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "job failed",
+      "plane": "job",
+      "level": "error",
+      "fact": "任务以失败告终（全部候选失败或上下文取消）；不代表交付状态",
+      "emitter": "internal/application/job_service.go JobService.{FailJob,StartJob(收尾路径)}",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "最后一次尝试的模型"
+        },
+        "duration_ms": {
+          "type": "int64",
+          "required": true,
+          "semantic": "任务总耗时（毫秒）"
+        },
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "失败原因（最后一个候选的真实错误，不吞错）"
+        }
+      },
+      "job_id_source": "implicit"
+    },
+    {
+      "name": "worker idle, exit",
+      "plane": "job",
+      "level": "debug",
+      "fact": "队列清空，唯一 worker goroutine 退出（常规噪声）",
+      "emitter": "internal/application/job_service.go JobService.Work",
+      "fields": {},
+      "job_id_source": "none"
+    },
+    {
+      "name": "request start",
+      "plane": "http",
+      "level": "debug",
+      "fact": "HTTP 请求入口",
+      "emitter": "internal/interfaces/http/middleware.go LogRequests",
+      "fields": {
+        "method": {
+          "type": "string",
+          "required": true,
+          "semantic": "HTTP 方法"
+        },
+        "path": {
+          "type": "string",
+          "required": true,
+          "semantic": "请求路径"
+        }
+      }
+    },
+    {
+      "name": "request done",
+      "plane": "http",
+      "level": "info",
+      "fact": "HTTP 请求出口；status 是 HTTP 层事实——/put 的 200 只说明请求被接受，任务进展由 job 平面事件表达",
+      "emitter": "internal/interfaces/http/middleware.go LogRequests",
+      "fields": {
+        "method": {
+          "type": "string",
+          "required": true,
+          "semantic": "HTTP 方法"
+        },
+        "path": {
+          "type": "string",
+          "required": true,
+          "semantic": "请求路径"
+        },
+        "status": {
+          "type": "int",
+          "required": true,
+          "semantic": "响应状态码"
+        },
+        "duration_ms": {
+          "type": "int64",
+          "required": true,
+          "semantic": "请求耗时（毫秒，亚毫秒取整为 0）"
+        },
+        "job_id": {
+          "type": "string",
+          "required": false,
+          "semantic": "仅处理过任务的请求附加（put/wait/stream/get 由 jobTrace 收集）"
+        }
+      },
+      "job_id_source": "explicit"
+    },
+    {
+      "name": "request invalid",
+      "plane": "http",
+      "level": "warn",
+      "fact": "请求体不合法（JSON 解析失败、缺字段、空问题），controller 以 4xx 响应",
+      "emitter": "internal/interfaces/http/{job_handler,model_handler}.go 各 Put 类 handler",
+      "fields": {
+        "op": {
+          "type": "string",
+          "required": true,
+          "semantic": "操作名：put / put model / put prompt"
+        },
+        "reason": {
+          "type": "string",
+          "required": true,
+          "semantic": "不合法原因：bad json body / empty question / bad json body or missing prompt field"
+        },
+        "err": {
+          "type": "string",
+          "required": false,
+          "semantic": "仅 JSON 解码失败变体附加：解码错误详情"
+        }
+      }
+    },
+    {
+      "name": "result sent",
+      "plane": "http",
+      "level": "info",
+      "fact": "服务端已把结果写入响应通道——服务端视角的交付确认；不证明客户端完整收到（客户端确认范畴）",
+      "emitter": "internal/interfaces/http/job_handler.go JobHandler.{Wait,Stream,GetNewestJob}",
+      "fields": {
+        "job_id": {
+          "type": "string",
+          "required": true,
+          "semantic": "已交付的任务标识"
+        },
+        "via": {
+          "type": "string",
+          "required": true,
+          "semantic": "交付通道：wait / get / stream"
+        }
+      },
+      "job_id_source": "explicit"
+    },
+    {
+      "name": "stream aborted by client",
+      "plane": "http",
+      "level": "debug",
+      "fact": "流式观看中途客户端断开，最终 done 事件未发出——显式记录未交付，避免靠 result sent 缺席推断",
+      "emitter": "internal/interfaces/http/job_handler.go JobHandler.Stream",
+      "fields": {
+        "job_id": {
+          "type": "string",
+          "required": true,
+          "semantic": "被中断观看的任务标识"
+        }
+      },
+      "job_id_source": "explicit"
+    },
+    {
+      "name": "get has nothing ready",
+      "plane": "http",
+      "level": "debug",
+      "fact": "GET /get 时队列为空（任务仍在处理或无任务）",
+      "emitter": "internal/interfaces/http/job_handler.go JobHandler.GetNewestJob",
+      "fields": {}
+    },
+    {
+      "name": "model switch rejected",
+      "plane": "management",
+      "level": "warn",
+      "fact": "PUT /model 的目标不在 quota 快照可用名单，业务校验拒绝（controller 以 400 + available 响应）",
+      "emitter": "internal/application/model_service.go ModelService.Switch",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "被拒绝的目标模型"
+        }
+      }
+    },
+    {
+      "name": "model switched",
+      "plane": "management",
+      "level": "info",
+      "fact": "PUT /model 显式切换当前模型成功（管理操作，非 failover）",
+      "emitter": "internal/application/model_service.go ModelService.Switch",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "切换后的当前模型"
+        }
+      }
+    },
+    {
+      "name": "prompt updated",
+      "plane": "management",
+      "level": "info",
+      "fact": "PUT /prompt 替换 system prompt（空串清空）；内存语义，daemon 重启后回落 config.yaml",
+      "emitter": "internal/application/model_service.go ModelService.SetPrompt",
+      "fields": {
+        "prompt_chars": {
+          "type": "int",
+          "required": true,
+          "semantic": "新 prompt 字符数（0 = 清空）"
+        }
+      }
+    },
+    {
+      "name": "freetier hook disabled",
+      "plane": "freetier",
+      "level": "warn",
+      "fact": "探针系统性失效（凭证缺失或 CLI token 无效），整体禁用（警告一次，reason 携带阶段详情）",
+      "emitter": "internal/application/model_service.go ModelService.Probe",
+      "fields": {
+        "reason": {
+          "type": "string",
+          "required": true,
+          "semantic": "禁用原因（环境变量与凭证文件均缺失等）"
+        }
+      }
+    },
+    {
+      "name": "freetier activation failed",
+      "plane": "freetier",
+      "level": "warn",
+      "fact": "用完即停开启未生效。两个互斥变体：err 变体=轮询超时或调用出错；reason+resp 变体=上游终态名单拒绝该模型（resp.failureModels 含失败详情）",
+      "emitter": "internal/application/model_service.go ModelService.Probe",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "目标模型"
+        },
+        "err": {
+          "type": "string",
+          "required": false,
+          "semantic": "仅 err 变体附加：调用/轮询错误（与 reason、resp 互斥）"
+        },
+        "reason": {
+          "type": "string",
+          "required": false,
+          "semantic": "仅 reason+resp 变体附加：恒为 model not confirmed by upstream terminal state"
+        },
+        "resp": {
+          "type": "json",
+          "required": false,
+          "semantic": "仅 reason+resp 变体附加：上游终态载荷（嵌套对象：successModels/failureModels/taskId）"
+        }
+      }
+    },
+    {
+      "name": "freetier activation confirmed",
+      "plane": "freetier",
+      "level": "info",
+      "fact": "上游终态 successModels 名单明确包含该模型——用完即停功能已生效（提交成功不等于生效，仅 confirmed 可信）",
+      "emitter": "internal/application/model_service.go ModelService.Probe",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "已生效的模型"
+        }
+      }
+    },
+    {
+      "name": "freetier activation submitted",
+      "plane": "freetier",
+      "level": "info",
+      "fact": "终态载荷未带成员名单，只能确认任务被接受——不宣称生效",
+      "emitter": "internal/application/model_service.go ModelService.Probe",
+      "fields": {
+        "model": {
+          "type": "string",
+          "required": true,
+          "semantic": "目标模型"
+        },
+        "resp": {
+          "type": "json",
+          "required": true,
+          "semantic": "上游终态载荷（嵌套对象）"
+        }
+      }
+    },
+    {
+      "name": "job state transition bug",
+      "plane": "job",
+      "level": "error",
+      "fact": "任务状态非法转换（仅当存储实现破坏 queued 语义时可达）；仍按失败收尾，任务不悬挂",
+      "emitter": "internal/application/job_service.go JobService.StartJob",
+      "job_id_source": "explicit",
+      "fields": {
+        "job_id": {
+          "type": "string",
+          "required": true,
+          "semantic": "任务标识"
+        },
+        "err": {
+          "type": "string",
+          "required": true,
+          "semantic": "非法转换详情（当前状态 → 目标状态）"
+        }
+      }
+    }
+  ]
+}

@@ -20,10 +20,6 @@ const (
 	// ModelListAPI 匿名可用；FreeTierAPI 需要 Bearer CLI token。
 	ModelListAPI = "zeldaHttp.dashscopeModel./zelda/api/v1/modelCenter/listFoundationModels"
 	FreeTierAPI  = "zeldaEasy.bailian-commerce.freeTrial.queryFreeTierQuota"
-
-	// 用完即停写入动作（批量异步任务模式：返回 taskId，页面轮询其结果）。
-	ActivateFreeTierOnlyAPI   = "zeldaEasy.bailian-commerce.freeTrial.batchActivateFreeTierOnly"
-	DeactivateFreeTierOnlyAPI = "zeldaEasy.bailian-commerce.freeTrial.batchDeactivateFreeTierOnly"
 )
 
 // gatewayEnvelope 剥掉 data.DataV2.data.data 双层信封（对齐 CLI 的 unwrapResponse）。
@@ -36,11 +32,11 @@ type gatewayEnvelope struct {
 	} `json:"data"`
 }
 
-// unwrap 返回信封内的业务数据：DataV2.data.data → DataV2.data → DataV2 → data。
-func (e *gatewayEnvelope) unwrap() (json.RawMessage, error) {
+// Unwrap 返回信封内的业务数据：DataV2.data.data → DataV2.data → DataV2 → data。
+func (e *gatewayEnvelope) Unwrap() (json.RawMessage, error) {
 	d := e.Data
 	if !d.Success && d.ErrorCode != "" {
-		return nil, fmt.Errorf("网关错误：%s", d.ErrorCode)
+		return nil, fmt.Errorf("gateway error: %s", d.ErrorCode)
 	}
 	if len(d.DataV2) > 0 {
 		var level1 struct {
@@ -62,11 +58,11 @@ func (e *gatewayEnvelope) unwrap() (json.RawMessage, error) {
 	if len(d.Data) > 0 {
 		return d.Data, nil
 	}
-	return nil, fmt.Errorf("网关响应缺少业务数据")
+	return nil, fmt.Errorf("gateway response missing business data")
 }
 
-// gatewayCall 调用控制台网关的指定 API；token 为空表示匿名调用。
-func (c *Client) gatewayCall(ctx context.Context, token, api string, payload any) (json.RawMessage, error) {
+// GatewayCall invokes the console gateway的指定 API；token 为空表示匿名调用。
+func (c *Client) GatewayCall(ctx context.Context, token, api string, payload any) (json.RawMessage, error) {
 	data := map[string]any{
 		"cornerstoneParam": map[string]any{
 			"protocol":       "V2",
@@ -77,7 +73,7 @@ func (c *Client) gatewayCall(ctx context.Context, token, api string, payload any
 		},
 	}
 	if payload != nil {
-		// gatewayCall 的两种用法：payload 即 Data 的字段集。
+		// GatewayCall 的两种用法：payload 即 Data 的字段集。
 		for k, v := range payload.(map[string]any) {
 			data[k] = v
 		}
@@ -116,16 +112,7 @@ func (c *Client) gatewayCall(ctx context.Context, token, api string, payload any
 
 	var envelope gatewayEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, fmt.Errorf("网关返回非 JSON：%.300s", body)
+		return nil, fmt.Errorf("gateway returned non-JSON: %.300s", body)
 	}
-	return envelope.unwrap()
-}
-
-// BatchActivateFreeTierOnly 为模型批量开启「用完即停」：免费额度用尽即 403
-// 拒绝，不转入按量付费。返回网关原始响应（含 taskId）；页面通过轮询确认
-// 结果，本方法只提交不轮询——对已开启的模型重复提交无害。
-func (c *Client) BatchActivateFreeTierOnly(ctx context.Context, token string, models []string) (json.RawMessage, error) {
-	return c.gatewayCall(ctx, token, ActivateFreeTierOnlyAPI, map[string]any{
-		"BatchActivateFreeTierOnlyRequest": map[string]any{"models": models},
-	})
+	return envelope.Unwrap()
 }

@@ -27,3 +27,7 @@ Thumbs.db
 
 # ZCode 技能产物（架构图等生成物）
 /.archify/
+
+# 旧版 React 前端实验的遗留产物（无源码、未被代码引用；忽略防止误提交）
+/web-ui/node_modules/
+/web-ui/dist/

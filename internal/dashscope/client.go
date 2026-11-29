@@ -44,13 +44,13 @@ func (e *APIError) Error() string {
 // IsFreeTierExhausted 识别「用完即停」触发的 403。
 func IsFreeTierExhausted(err error) bool {
 	var apiErr *APIError
-	if ok := asAPIError(err, &apiErr); ok {
+	if ok := AsAPIError(err, &apiErr); ok {
 		return strings.Contains(apiErr.Code, "FreeTierOnly")
 	}
 	return false
 }
 
-func asAPIError(err error, target **APIError) bool {
+func AsAPIError(err error, target **APIError) bool {
 	if e, ok := err.(*APIError); ok {
 		*target = e
 		return true
@@ -58,8 +58,8 @@ func asAPIError(err error, target **APIError) bool {
 	return false
 }
 
-// do 发送 JSON 请求并返回响应体（非 2xx 时解析为 APIError）。
-func (c *Client) do(ctx context.Context, method, path, key string, payload any, extraHeaders ...map[string]string) (json.RawMessage, error) {
+// Do 发送 JSON 请求并返回响应体（非 2xx 时解析为 APIError）。
+func (c *Client) Do(ctx context.Context, method, path, key string, payload any, extraHeaders ...map[string]string) (json.RawMessage, error) {
 	var body io.Reader
 	if payload != nil {
 		data, err := json.Marshal(payload)
@@ -107,12 +107,12 @@ func (c *Client) do(ctx context.Context, method, path, key string, payload any, 
 // ChatCompletion 调用 OpenAI 兼容的对话接口（文本 / 全模态 / 语音识别共用）。
 // req 为完整请求体：{model, messages: [...], modalities?: ["text"]}。
 func (c *Client) ChatCompletion(ctx context.Context, key string, req map[string]any) (json.RawMessage, error) {
-	return c.do(ctx, http.MethodPost, "/compatible-mode/v1/chat/completions", key, req)
+	return c.Do(ctx, http.MethodPost, "/compatible-mode/v1/chat/completions", key, req)
 }
 
 // Embeddings 调用向量化接口。
 func (c *Client) Embeddings(ctx context.Context, key, model string, inputs []string) (json.RawMessage, error) {
-	return c.do(ctx, http.MethodPost, "/compatible-mode/v1/embeddings", key, map[string]any{
+	return c.Do(ctx, http.MethodPost, "/compatible-mode/v1/embeddings", key, map[string]any{
 		"model": model, "input": inputs,
 	})
 }
@@ -125,7 +125,7 @@ func (c *Client) CreateImageTask(ctx context.Context, key, model, prompt, size s
 	if size != "" {
 		parameters["size"] = size
 	}
-	raw, err := c.do(ctx, http.MethodPost,
+	raw, err := c.Do(ctx, http.MethodPost,
 		"/api/v1/services/aigc/text2image/image-synthesis", key, map[string]any{
 			"model": model, "input": map[string]any{"prompt": prompt},
 			"parameters": parameters,
@@ -133,19 +133,19 @@ func (c *Client) CreateImageTask(ctx context.Context, key, model, prompt, size s
 	if err != nil {
 		return "", err
 	}
-	return extractTaskID(raw)
+	return ExtractTaskID(raw)
 }
 
 // CreateVideoTask 创建视频生成任务（wan 系列，异步）。
 func (c *Client) CreateVideoTask(ctx context.Context, key, model, prompt string) (string, error) {
-	raw, err := c.do(ctx, http.MethodPost,
+	raw, err := c.Do(ctx, http.MethodPost,
 		"/api/v1/services/aigc/video-generation/video-synthesis", key, map[string]any{
 			"model": model, "input": map[string]any{"prompt": prompt},
 		}, map[string]string{"X-DashScope-Async": "enable"})
 	if err != nil {
 		return "", err
 	}
-	return extractTaskID(raw)
+	return ExtractTaskID(raw)
 }
 
 // PollTask 查询异步任务状态与结果。
@@ -156,7 +156,7 @@ type TaskResult struct {
 }
 
 func (c *Client) PollTask(ctx context.Context, key, taskID string) (*TaskResult, error) {
-	raw, err := c.do(ctx, http.MethodGet, "/api/v1/tasks/"+taskID, key, nil)
+	raw, err := c.Do(ctx, http.MethodGet, "/api/v1/tasks/"+taskID, key, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func (c *Client) PollTask(ctx context.Context, key, taskID string) (*TaskResult,
 	return res, nil
 }
 
-func extractTaskID(raw json.RawMessage) (string, error) {
+func ExtractTaskID(raw json.RawMessage) (string, error) {
 	var out struct {
 		Output struct {
 			TaskID     string `json:"task_id"`

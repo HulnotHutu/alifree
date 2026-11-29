@@ -8,8 +8,8 @@ import (
 //go:embed static
 var staticFiles embed.FS
 
-// dashboardHTML 返回看板页面。
-func dashboardHTML() []byte {
+// DashboardHTML 返回看板页面。
+func DashboardHTML() []byte {
 	data, err := fs.ReadFile(staticFiles, "static/dashboard.html")
 	if err != nil {
 		return []byte("看板页面缺失：" + err.Error())
@@ -17,8 +17,8 @@ func dashboardHTML() []byte {
 	return data
 }
 
-// playgroundHTML 返回模型测试台页面。
-func playgroundHTML() []byte {
+// PlaygroundHTML 返回模型测试台页面。
+func PlaygroundHTML() []byte {
 	data, err := fs.ReadFile(staticFiles, "static/playground.html")
 	if err != nil {
 		return []byte("测试台页面缺失：" + err.Error())
@@ -26,8 +26,8 @@ func playgroundHTML() []byte {
 	return data
 }
 
-// echartsJS 返回内嵌的 ECharts 库（vendor 进二进制，离线可用）。
-func echartsJS() []byte {
+// EchartsJS 返回内嵌的 ECharts 库（vendor 进二进制，离线可用）。
+func EchartsJS() []byte {
 	data, err := fs.ReadFile(staticFiles, "static/echarts.min.js")
 	if err != nil {
 		return []byte("/* echarts.min.js 缺失：" + err.Error() + " */")

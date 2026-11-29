@@ -13,7 +13,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/HulnotHutu/dashscope-call/internal/aihelpme"
+	"github.com/HulnotHutu/dashscope-call/internal/domain/job"
+	"github.com/HulnotHutu/dashscope-call/internal/infrastructure/socketrpc"
 )
 
 // verbose enables detailed error output (-v/--verbose): the wrapped cause,
@@ -91,7 +92,7 @@ func runPut(args []string) error {
 		return err
 	}
 	streamed := false
-	res, err := aihelpme.Ask(question, func(delta string) {
+	res, err := socketrpc.Ask(question, func(delta string) {
 		streamed = true
 		fmt.Print(delta)
 	})
@@ -118,7 +119,7 @@ func runPut(args []string) error {
 // ready yet, the failure reason when the job failed, and otherwise the
 // answer alone on stdout so it can be piped on.
 func runGet() error {
-	res, err := aihelpme.Fetch()
+	res, err := socketrpc.Fetch()
 	if err != nil {
 		return err
 	}
@@ -130,7 +131,7 @@ func runGet() error {
 
 // printResult writes the outcome for the user: the failure reason as an
 // error, or the answer alone on stdout so it can be piped on.
-func printResult(res *aihelpme.Result) error {
+func printResult(res *job.Job) error {
 	if res.Err != "" {
 		return fmt.Errorf("任务失败：%s", res.Err)
 	}

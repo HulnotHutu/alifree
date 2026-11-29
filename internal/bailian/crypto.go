@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 )
 
-func hashHex(s string) string {
+func HashHex(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
 }

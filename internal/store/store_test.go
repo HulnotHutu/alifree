@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -62,11 +63,11 @@ func TestSaveAndLatestRoundtrip(t *testing.T) {
 		t.Fatal("空库时 Latest 应报错")
 	}
 
-	id1, err := s.Save(sampleSnapshot("2026-10-17T00:26:11+08:00", 1))
+	id1, err := s.SaveSnapshot(sampleSnapshot("2026-10-17T00:26:11+08:00", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	id2, err := s.Save(sampleSnapshot("2026-10-27T09:00:00+08:00", 0))
+	id2, err := s.SaveSnapshot(sampleSnapshot("2026-10-27T09:00:00+08:00", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestLatestModelsSortedByRatio(t *testing.T) {
 		{Model: "b-full", Type: "Text", Remaining: 1_000_000, Total: 1_000_000, RemainingPercent: 100},
 		{Model: "a-tight", Type: "Text", Remaining: 250_000, Total: 1_000_000, RemainingPercent: 25},
 	}
-	if _, err := s.Save(snap); err != nil {
+	if _, err := s.SaveSnapshot(snap); err != nil {
 		t.Fatal(err)
 	}
 	_, got, err := s.Latest()
@@ -180,7 +181,7 @@ func TestMigrationSkippedWhenDBHasData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := s.Save(sampleSnapshot("2026-10-27T09:00:00+08:00", 0)); err != nil {
+	if _, err := s.SaveSnapshot(sampleSnapshot("2026-10-27T09:00:00+08:00", 0)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -206,11 +207,125 @@ func TestSavePreservesFetchedAt(t *testing.T) {
 	defer s.Close()
 
 	want := time.Date(2026, 10, 17, 0, 26, 11, 0, time.FixedZone("", 8*3600)).Format(time.RFC3339)
-	if _, err := s.Save(sampleSnapshot(want, 1)); err != nil {
+	if _, err := s.SaveSnapshot(sampleSnapshot(want, 1)); err != nil {
 		t.Fatal(err)
 	}
 	_, snap, _ := s.Latest()
 	if snap.FetchedAt != want {
 		t.Errorf("FetchedAt = %q, want %q", snap.FetchedAt, want)
+	}
+}
+
+// legacyFixture 以旧版 Go 内联 DDL 的形态创建存量库：withFT 决定是否已含
+// free_tier_only 列。两种形态都没有迁移台账。
+func legacyFixture(t *testing.T, withFT bool) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "quota.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ftCol := ""
+	if withFT {
+		ftCol = ", free_tier_only INTEGER NOT NULL DEFAULT -1"
+	}
+	stmts := []string{
+		`CREATE TABLE snapshots (
+			id           INTEGER PRIMARY KEY AUTOINCREMENT,
+			fetched_at   TEXT NOT NULL,
+			source       TEXT NOT NULL DEFAULT '',
+			total_models INTEGER NOT NULL DEFAULT 0,
+			with_quota   INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE model_quotas (
+			id                INTEGER PRIMARY KEY AUTOINCREMENT,
+			snapshot_id       INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+			model             TEXT NOT NULL,
+			type              TEXT NOT NULL DEFAULT '-',
+			remaining         REAL NOT NULL DEFAULT 0,
+			total             REAL NOT NULL DEFAULT 0,
+			remaining_percent REAL NOT NULL DEFAULT 0,
+			expires           TEXT NOT NULL DEFAULT '-'` + ftCol + `
+		)`,
+		`INSERT INTO snapshots (fetched_at, source, total_models, with_quota)
+		 VALUES ('2026-11-01T09:15:00+08:00', 'legacy', 365, 1)`,
+		`INSERT INTO model_quotas (snapshot_id, model, type, remaining, total, remaining_percent, expires` +
+			map[bool]string{true: ", free_tier_only"}[withFT] + `)
+		 VALUES (1, 'qwen3.8-max', 'Text', 999668, 1000000, 100, '2026-11-01'` +
+			map[bool]string{true: ", 1"}[withFT] + `)`,
+	}
+	for _, q := range stmts {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+// appliedVersions 读取指定库的迁移台账版本集合。
+func appliedVersions(t *testing.T, path string) map[int]bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[int]bool{}
+	for rows.Next() {
+		var v int
+		if err := rows.Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		out[v] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestMigrationsLegacyBaseline：旧版内联 DDL 创建的库（已含 free_tier_only
+// 列、无台账）打开时应基线入账（1、2 视为已应用），不重复 ALTER、旧数据完好。
+func TestMigrationsLegacyBaseline(t *testing.T) {
+	path := legacyFixture(t, true)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got := appliedVersions(t, path)
+	if !got[1] || !got[2] {
+		t.Fatalf("存量库基线应记 1、2 已应用，实际 %v", got)
+	}
+	_, snap, err := s.Latest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Models) != 1 || snap.Models[0].Model != "qwen3.8-max" {
+		t.Fatalf("存量数据应完好：%+v", snap.Models)
+	}
+}
+
+// TestMigrationsLegacyWithoutFreeTierColumn：更老的库（无台账、无该列）
+// 打开时补跑 0002 加列，旧数据与新写入均正常。
+func TestMigrationsLegacyWithoutFreeTierColumn(t *testing.T) {
+	path := legacyFixture(t, false)
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got := appliedVersions(t, path)
+	if !got[1] || !got[2] {
+		t.Fatalf("应补跑 0002 并记 1、2 已应用，实际 %v", got)
+	}
+	if _, err := s.SaveSnapshot(sampleSnapshot("2026-11-02T09:15:00+08:00", 1)); err != nil {
+		t.Fatalf("新快照写入失败（free_tier_only 列缺失即暴露）：%v", err)
 	}
 }
